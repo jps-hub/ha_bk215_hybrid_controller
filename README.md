@@ -106,9 +106,11 @@ switch and vehicle charging power sensor.
 
 Same fields as Inverter 1. Leave all fields empty if no second inverter is used.
 
-### Step 4 — Tower 2 (optional)
+### Step 4 — Tower 2 storage type
 
-Leave all fields empty if no second tower is used. Either all three fields must be filled or all must be left empty.
+Select `None` (default) if no second tower is used, `BK215` for a BK215 tower, or `XT500` for an XT500 tower.
+
+For **BK215**, all three storage level/discharge limit entities are required. The input power sensor is optional.
 
 | Field | Description |
 |---|---|
@@ -121,11 +123,18 @@ Leave all fields empty if no second tower is used. Either all three fields must 
 When EV3600 tower 2 is enabled, the wizard also asks for its auto-charge mode
 switch and vehicle charging power sensor.
 
-### Step 5 — Inverter 3 (Tower 2) — only shown if tower 2 is configured
+For **XT500**, the wizard instead requires its storage level, discharge limit, PV input power, load/grid system power, and grid/max-inverter power setpoint entities. Inverter 3 and 4 setup is skipped. When an XT500 is configured, the integration also creates an XT500 grid-charge switch and charge-power number.
+
+In PID and boost mode, if the proportional XT500 target exceeds its maximum
+inverter power setpoint, the excess is distributed among the other active
+inverters up to their rated power. The configured XT500 rating is unchanged;
+the setpoint limit is read for each distribution.
+
+### Step 5 — Inverter 3 (BK215 Tower 2) — only shown for BK215
 
 Same fields as Inverter 1.
 
-### Step 6 — Inverter 4 (Tower 2 - optional) — only shown if tower 2 is configured
+### Step 6 — Inverter 4 (BK215 Tower 2 - optional) — only shown for BK215
 
 Same fields as Inverter 1. Leave all fields empty if no fourth inverter is used.
 
@@ -148,13 +157,14 @@ The PID controller uses a variable proportional gain (Kp) that scales with the e
 
 ## Entities
 
-### Switches (config category)
+### Switches
 
 | Entity | Description |
 |---|---|
 | **Automatic** | Enables or disables the control loop. Persisted across restarts. |
 | **Boost** | Sets all active inverters to their rated power immediately. Only available when Automatic is on. |
 | **Bypass tower 1/2** | Overrides normal regulation for the selected tower when its SOC reaches the configured start threshold. |
+| **XT500 charge mode** | With Automatic enabled, charges the XT500 from the grid using the configured XT500 charge power. Takes priority over boost and bypass, and switches off automatically at 100% SOC. Only available for an XT500 tower. |
 | **Inverter 1 manual disable** | Puts inverter 1 into manual mode. The inverter is switched off and can then be controlled outside the integration. |
 | **Inverter 2 manual disable** | Puts inverter 2 into manual mode. Same behaviour (only shown if configured). |
 | **Inverter 3 manual disable** | Puts inverter 3 into manual mode. Same behaviour (only shown if configured). |
@@ -170,18 +180,23 @@ The PID controller uses a variable proportional gain (Kp) that scales with the e
 |---|---|---|
 | **Feed-in start threshold tower 1** | % | Minimum SOC of tower 1 required before the controller starts inverters 1/2. |
 | **Feed-in start threshold tower 2** | % | Minimum SOC of tower 2 required before the controller starts inverters 3/4 (only shown if tower 2 configured). |
-| **Max inverter power** | W | Upper power limit sent to inverters. Capped by the configured max power limit. |
+| **Max inverter power** | W | PID and boost target limit, capped by the configured max power limit. The configured minimum power and tower bypass limits can override this value. |
 | **Min inverter power** | W | Lower power limit; prevents inverters from operating below a useful threshold. |
 | **Power sensor offset** | W | Correction value added to/subtracted from the grid power reading. |
+| **Deye correction factor** | % | Corrects the Deye output calculation, from 0 to 20%. |
+| **XT500 charge power** | W | Grid charging setpoint for the XT500, from −2400 to 0 W. Only available for an XT500 tower. |
 | **Deadband minimum** | W | Lower deadband boundary (export side). |
 | **Deadband maximum** | W | Upper deadband boundary (import side). |
 | **Start bypass tower 1/2** | % | SOC threshold for that tower's bypass, with 5% hysteresis when releasing it. |
+| **Feed-in start threshold tower 2** | % | Minimum SOC before tower 2 starts feeding in (only shown if tower 2 is configured). |
 
 ### Sensors (diagnostic category)
 
 | Entity | Description |
 |---|---|
 | **System state tower 1/2** | Current state for each tower, including `bypass` and `Autolade-Modus`. |
+| **System state XT500** | XT500-specific state: `inactive`, `standby`, `active`, `bypass`, `soc_low`, or `charge`. Feed-in eligibility persists across restarts until the discharge limit plus buffer is reached, but is cleared when Automatic is switched off. Only available for an XT500 tower. |
+| **Last full charge tower 1/2** | Timestamp of the latest observed transition into or out of 100% SOC. The value is persisted across Home Assistant restarts. Tower 2's sensor is available for either a BK215 or XT500 tower. |
 | **Deadband state** | Whether the controller is in `neutral`, `import`, or `export` mode. |
 | **Integral value** | Current PID integral term (W). |
 | **Last target value** | Last power setpoint sent to the inverters (W). |
@@ -193,6 +208,7 @@ The PID controller uses a variable proportional gain (Kp) that scales with the e
 | **Inverter 2 output value** | Same for inverter 2 (only shown if configured). Disabled by default. |
 | **Inverter 3 output value** | Same for inverter 3 (only shown if configured). Disabled by default. |
 | **Inverter 4 output value** | Same for inverter 4 (only shown if configured). Disabled by default. |
+| **XT500 inverter output value** | Current XT500 grid-power setpoint in watts. Disabled by default. |
 
 **System state values:**
 
@@ -222,6 +238,9 @@ The PID controller uses a variable proportional gain (Kp) that scales with the e
 | `All inverters manual` | All inverters in manual mode. |
 | `Bypass` | Tower bypass is active and overrides normal PID/boost output. |
 | `Autolade-Modus` | EV3600 auto-charge switch is on and vehicle charging power is above zero; that tower's inverters are shut down. |
+| `Active` | XT500 has reached the tower 2 feed-in start threshold and remains active until its discharge limit plus buffer is reached. |
+| `Standby` | XT500 has not yet reached its feed-in start threshold. |
+| `Charge` | XT500 grid-charge mode is active while Automatic is enabled; the configured negative charge-power setpoint is written to the XT500 grid-power setpoint. This mode takes priority over boost and bypass and exits automatically at 100% SOC. |
 
 ### Binary sensors (diagnostic category)
 
@@ -246,12 +265,34 @@ The PID controller uses a variable proportional gain (Kp) that scales with the e
 
 ## Control logic
 
+Control cycles start once Home Assistant has started. If a tower's required
+measurements, controls, or services are unavailable, the controller excludes that
+tower, logs a warning, and attempts to set its controllable inverters to safe
+values and switch them off. Another available tower continues to operate. If the
+shared grid measurement or number service is unavailable, both towers are
+excluded. Later cycles retry; devices that cannot be reached cannot be guaranteed
+to shut down.
+
+After startup, a negative XT500 grid setpoint is reset to zero, including when
+automatic control is off. Switching Automatic off or ending XT500 charge mode
+also resets its grid setpoint to zero. If the setpoint is unavailable, the
+integration retries while it is loaded.
+Failed protection shutdowns are retried on later control cycles.
+
+For BK215 towers, crossing the feed-in start threshold grants a persisted
+eligibility that survives Home Assistant restarts. It is cleared at the discharge
+limit plus buffer or when Automatic is deliberately switched off. If a tower's
+SOC is unavailable, its stored eligibility is retained until the SOC is readable
+again.
+
 ```
 Every <interval> seconds (and on relevant state changes):
 
-1. Tower 1 and tower 2 start checks run independently:
+1. Tower 1 and BK215 tower 2 start checks run independently:
    - If avg_soc_n >= charge_limit_start_n and outside protection zone
      → start inverters of that tower if not already on
+   - XT500 becomes active at its tower 2 start threshold and stays active until its discharge limit + buffer is reached
+   - XT500 charge mode takes priority over normal control, boost, and bypass; it writes the configured charge setpoint and exits at 100% SOC
 2. Calculate system state (protection check):
    - avg_soc_1 <= discharge_limit_1 + buffer  →  tower1_soc_low  →  shut down WR1+WR2
    - avg_soc_2 <= discharge_limit_2 + buffer  →  tower2_soc_low  →  shut down WR3+WR4
@@ -267,7 +308,7 @@ Every <interval> seconds (and on relevant state changes):
    - PID step: calculate target power from grid error
    - Split target proportionally between all active inverters by rated power
    - Apply hysteresis before writing to inverter control entities
-6. Apply tower-specific bypass after PID/boost; SOC, global protection, and EV3600 shutdowns take priority.
+6. Apply tower-specific bypass after PID/boost; if the XT500 PV input cannot meet the required power, use PID fallback. SOC, global protection, and EV3600 shutdowns take priority. XT500 charge mode takes priority over boost and bypass.
 ```
 
 ---
@@ -405,9 +446,11 @@ Fahrzeugladeleistungssensor abgefragt.
 
 Gleiche Felder wie bei Wechselrichter 1. Alle Felder leer lassen, wenn kein zweiter Wechselrichter verwendet wird.
 
-### Schritt 4 — Turm 2 (optional)
+### Schritt 4 — Speichertyp Turm 2
 
-Alle Felder leer lassen, wenn kein zweiter Turm verwendet wird.
+`Keiner` (Standard) wählen, wenn kein zweiter Turm verwendet wird, `BK215` für einen BK215-Turm oder `XT500` für einen XT500-Turm.
+
+Bei **BK215** sind Speicherlevel und beide Entladegrenzen Pflichtfelder. Der Sensor für die Eingangsleistung ist optional.
 
 | Feld | Beschreibung |
 |---|---|
@@ -420,7 +463,15 @@ Alle Felder leer lassen, wenn kein zweiter Turm verwendet wird.
 Bei aktiviertem EV3600 werden zusätzlich der Autolade-Modus-Schalter und der
 Fahrzeugladeleistungssensor abgefragt.
 
-### Schritt 5 — Wechselrichter 3 (Turm 2) - Wird nur angezeigt, wenn Turm 2 konfiguriert wurde
+Bei **XT500** verlangt der Assistent stattdessen Speicherlevel, Entladegrenze, PV-Eingangsleistung, Systemleistung an Last- und Netzanschluss sowie die beiden Leistungs-Sollwert-Entities. Die Einrichtung von Wechselrichter 3 und 4 wird übersprungen. Für einen konfigurierten XT500 werden zusätzlich ein Schalter für den Netz-Lademodus und eine Zahl für die Ladeleistung angelegt.
+
+Überschreitet bei PID oder Boost der anteilige XT500-Zielwert dessen Sollwert
+für die maximale Wechselrichterleistung, wird die Differenz auf die anderen
+aktiven Wechselrichter bis zu deren Nennleistung verteilt. Die konfigurierte
+XT500-Nennleistung bleibt unverändert; die Sollwertgrenze wird bei jeder
+Verteilung neu eingelesen.
+
+### Schritt 5 — Wechselrichter 3 (BK215 Turm 2) - Nur bei BK215
 
 | Feld | Beschreibung |
 |---|---|
@@ -430,7 +481,7 @@ Fahrzeugladeleistungssensor abgefragt.
 | Ein/Aus-Schalter Wechselrichter | Schalterentität zum Ein- und Ausschalten des Wechselrichters |
 | Entität für aktuelle Leistung Wechselrichter | Leistungssensorentität Wechselrichter (nur für APsystems erforderlich) |
 
-### Schritt 6 — Wechselrichter 4 (Turm 2 - optional) - Wird nur angezeigt, wenn Turm 2 konfiguriert wurde
+### Schritt 6 — Wechselrichter 4 (BK215 Turm 2 - optional) - Nur bei BK215
 
 | Feld | Beschreibung |
 |---|---|
@@ -460,13 +511,14 @@ Der PID-Regler verwendet einen variablen Proportionalanteil (Kp), der mit der Fe
 
 ## Entities
 
-### Schalter (Konfigurationskategorie)
+### Schalter
 
 | Entity | Beschreibung |
 |---|---|
 | **Automatik** | Aktiviert oder deaktiviert den Regelkreis. Wird bei Neustart gespeichert. |
 | **Boost** | Setzt alle aktiven Wechselrichter sofort auf Nennleistung. Nur bei eingeschalteter Automatik verfügbar. |
 | **Bypass Turm 1/2** | Übersteuert die normale Leistungsregelung des jeweiligen Turms ab der eingestellten SOC-Schwelle. |
+| **Lademodus XT500** | Lädt den XT500 bei eingeschalteter Automatik mit der eingestellten Ladeleistung aus dem Netz. Hat Vorrang vor Boost und Bypass und schaltet sich bei 100 % SOC automatisch aus. Nur bei konfiguriertem XT500 verfügbar. |
 | **WR 1 manuell** | Schaltet den Wechselrichter 1 auf manuellen Betrieb. Wechselrichter wird abgeschaltet und kann anschließend außerhalb der Integration gesteuert werden |
 | **WR 2 manuell** | Schaltet den Wechselrichter 2 auf manuellen Betrieb. Wechselrichter wird abgeschaltet und kann anschließend außerhalb der Integration gesteuert werden (nur bei konfiguriertem Wechselrichter sichtbar). |
 | **WR 3 manuell** | Schaltet den Wechselrichter 3 auf manuellen Betrieb. Wechselrichter wird abgeschaltet und kann anschließend außerhalb der Integration gesteuert werden (nur bei konfiguriertem Wechselrichter sichtbar). |
@@ -481,18 +533,23 @@ Der PID-Regler verwendet einen variablen Proportionalanteil (Kp), der mit der Fe
 | Entity | Einheit | Beschreibung |
 |---|---|---|
 | **Startwert Einspeisung** | % | Mindest-SOC, bevor der Controller die Wechselrichter startet. |
-| **Max WR-Leistung** | W | Obere Leistungsgrenze für die Wechselrichter. Begrenzt durch das konfigurierte Leistungslimit. |
+| **Max WR-Leistung** | W | Zielgrenze für PID und Boost, begrenzt durch das konfigurierte Leistungslimit. Die eingestellte Mindestleistung und die Bypass-Grenzen der Türme können diesen Wert übersteuern. |
 | **Min WR-Leistung** | W | Untere Leistungsgrenze; verhindert den Betrieb unterhalb einer sinnvollen Schwelle. |
 | **Offset Leistungssensor** | W | Korrekturwert, der zum Netzleistungsmesswert addiert/subtrahiert wird. |
+| **Deye-Korrekturfaktor** | % | Korrigiert die Deye-Ausgabeberechnung, einstellbar von 0 bis 20 %. |
+| **Ladeleistung XT500** | W | Sollwert zum Laden aus dem Netz, einstellbar von −2400 bis 0 W. Nur bei konfiguriertem XT500 verfügbar. |
 | **Deadband min** | W | Untere Deadband Grenze (Einspeiseseite). |
 | **Deadband max** | W | Obere Deadband Grenze (Bezugsseite). |
 | **Start Bypass Turm 1/2** | % | SOC-Schwelle für den Bypass des jeweiligen Turms (5 % Hysterese beim Beenden). |
+| **Startwert Einspeisung Turm 2** | % | Mindest-SOC, ab dem Turm 2 einspeist (nur bei konfiguriertem Turm 2 sichtbar). |
 
 ### Sensoren (Diagnosekategorie)
 
 | Entity | Beschreibung |
 |---|---|
 | **Systemstatus Turm 1/2** | Betriebszustand des jeweiligen Turms, einschließlich `Bypass` und `Autolade-Modus`. |
+| **Systemstatus XT500** | XT500-spezifischer Status: `Inaktiv`, `Standby`, `Aktiv`, `Bypass`, `Speicherstand niedrig` oder `Laden`. Die Einspeisefreigabe bleibt über Neustarts bis zur Entladegrenze plus Puffer erhalten, wird aber beim Ausschalten der Automatik zurückgesetzt. Nur bei konfiguriertem XT500 verfügbar. |
+| **Letzte Vollladung Turm 1/2** | Zeitpunkt des zuletzt erkannten Übergangs bei 100 % SOC (hin zu oder weg von 100 %). Der Zeitstempel bleibt über Home-Assistant-Neustarts erhalten. Turm 2 ist für BK215 und XT500 verfügbar. |
 | **Deadband-Status** | Ob der Controller im Modus `Neutral`, `Bezug` oder `Einspeisung` ist. |
 | **Integralwert** | Aktueller PID-Integralterm (W). |
 | **Letzter Zielwert** | Letzter Leistungs-Sollwert, der an die Wechselrichter gesendet wurde (W). |
@@ -504,6 +561,7 @@ Der PID-Regler verwendet einen variablen Proportionalanteil (Kp), der mit der Fe
 | **WR 2 Ausgabewert** | Gleiches für Wechselrichter 2 (nur bei konfiguriertem WR sichtbar). Standardmäßig deaktiviert. |
 | **WR 3 Ausgabewert** | Gleiches für Wechselrichter 3 (nur bei konfiguriertem WR sichtbar). Standardmäßig deaktiviert. |
 | **WR 4 Ausgabewert** | Gleiches für Wechselrichter 4 (nur bei konfiguriertem WR sichtbar). Standardmäßig deaktiviert. |
+| **XT500 Ausgabewert** | Aktueller Sollwert am XT500-Netzanschluss in Watt. Standardmäßig deaktiviert. |
 
 **Systemzustandswerte:**
 
@@ -533,6 +591,9 @@ Der PID-Regler verwendet einen variablen Proportionalanteil (Kp), der mit der Fe
 | `Alle WR manuell` | Alle WR auf manuellen Betrieb gestellt. |
 | `Bypass` | Bypass des Turms ist aktiv und übersteuert die PID-/Boost-Ausgabe. |
 | `Autolade-Modus` | EV3600-Autolade-Schalter ist an und die Fahrzeugladeleistung größer null; die Wechselrichter dieses Turms werden abgeschaltet. |
+| `Aktiv` | XT500 hat den Startwert Turm 2 erreicht und bleibt bis zur Entladegrenze plus Puffer aktiv. |
+| `Standby` | Der XT500 hat den Startwert für die Einspeisung noch nicht erreicht. |
+| `Laden` | Der Netz-Lademodus des XT500 ist bei eingeschalteter Automatik aktiv; der konfigurierte negative Ladeleistungs-Sollwert wird an den Sollwert Netzanschluss geschrieben. Der Modus hat Vorrang vor Boost und Bypass und endet automatisch bei 100 % SOC. |
 
 ### Binärsensoren (Diagnosekategorie)
 
@@ -557,10 +618,34 @@ Der PID-Regler verwendet einen variablen Proportionalanteil (Kp), der mit der Fe
 
 ## Steuerlogik
 
+Regelzyklen beginnen nach dem Start von Home Assistant. Sind benötigte Messwerte,
+Steuer-Entities oder Dienste eines Turms nicht verfügbar, nimmt der Controller
+diesen Turm aus der Regelung, protokolliert eine Warnung und versucht, seine
+steuerbaren Wechselrichter auf ihren Sicherheitswert zu setzen und auszuschalten.
+Ein verfügbarer zweiter Turm läuft weiter. Fehlt der gemeinsame Netzleistungswert
+oder der Number-Dienst, werden beide Türme aus der Regelung genommen. In späteren
+Zyklen wird erneut geprüft. Bei nicht erreichbaren Geräten kann das Abschalten
+nicht garantiert werden.
+
+Nach dem Start wird ein negativer XT500-Netzsollwert auf null gesetzt, auch wenn
+die Automatik ausgeschaltet ist. Beim Ausschalten der Automatik oder Beenden des
+XT500-Lademodus wird der Netzsollwert ebenfalls auf null gesetzt. Ist er nicht
+verfügbar, versucht die geladene Integration den Reset erneut. Fehlgeschlagene
+Schutzabschaltungen werden in späteren Regelzyklen wiederholt.
+
+Bei BK215-Türmen bleibt die Freigabe zur Einspeisung nach Überschreiten des
+Startwerts über Home-Assistant-Neustarts hinweg erhalten. Sie wird an der
+Entladegrenze plus Puffer oder beim bewussten Ausschalten der Automatik gelöscht.
+Ist der SOC eines Turms nicht verfügbar, bleibt seine gespeicherte Freigabe
+erhalten, bis der SOC wieder lesbar ist.
+
 ```
 Alle <Intervall> Sekunden (und bei relevanten Zustandsänderungen):
 
-1. Wenn avg_soc >= charge_limit_start  →  Wechselrichter starten, falls noch nicht an
+1. Startprüfungen für Turm 1 und BK215 Turm 2 laufen unabhängig:
+   - Wenn avg_soc_n >= charge_limit_start_n und außerhalb der Schutzzone → Wechselrichter des Turms starten
+   - Der XT500 wird ab dem Startwert Turm 2 aktiv und bleibt bis Entladegrenze + Puffer aktiv
+   - Der XT500-Lademodus hat Vorrang vor Regelung, Boost und Bypass, setzt den konfigurierten Lade-Sollwert und endet bei 100 % SOC
 2. Systemzustand berechnen (Schutzprüfung):
    - avg_soc <= Entladegrenze + SOC-Puffer  →  soc_low  →  Abschalten
    - Wechselrichter unerwartet aus          →  Fehlerzustand
@@ -574,7 +659,7 @@ Alle <Intervall> Sekunden (und bei relevanten Zustandsänderungen):
    - PID-Schritt: Zielleistung aus Netzfehler berechnen
    - Ziel proportional nach Nennleistung auf aktive Wechselrichter aufteilen
    - Hysterese anwenden, bevor Wechselrichter-Entities beschrieben werden
-6. Turmspezifischen Bypass nach PID/Boost anwenden; SOC-, globale Schutz- und EV3600-Abschaltungen haben Vorrang.
+6. Turmspezifischen Bypass nach PID/Boost anwenden; reicht beim XT500 die PV-Eingangsleistung nicht aus, wird auf PID zurückgefallen. SOC-, globale Schutz- und EV3600-Abschaltungen haben Vorrang. Der XT500-Lademodus hat Vorrang vor Boost und Bypass.
 ```
 
 ---
