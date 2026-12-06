@@ -1,20 +1,23 @@
 """Data models for the BK215 hybrid controller integration."""
 
-from __future__ import annotations
-
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
+
+from homeassistant.util import dt as dt_util
 
 from .const import (
     DEFAULT_BYPASS_HYSTERESIS,
     DEFAULT_CHARGE_LIMIT_START,
+    DEFAULT_DEYE_CORRECTION_FACTOR,
     DEFAULT_MAX_POWER_INVERTER,
     DEFAULT_MAX_POWER_INVERTER_LIMIT,
     DEFAULT_MIN_POWER_INVERTER,
     DEFAULT_MIN_POWER_INVERTER_LIMIT,
     DEFAULT_OFFSET,
     DEFAULT_START_BYPASS,
+    DEFAULT_XT500_CHARGE_POWER,
+    XT500_RATED_POWER,
 )
 
 
@@ -39,8 +42,19 @@ class InverterConfig:
         return self.inverter_type == "APsystems"
 
     @property
+    def is_xt500(self) -> bool:
+        """Return whether the inverter is the integrated XT500 inverter."""
+        return self.inverter_type == "XT500"
+
+    @property
     def exists(self) -> bool:
         """Return whether the inverter is configured."""
+        if self.is_xt500:
+            return bool(
+                self.control_entity
+                and self.power_sensor_entity
+                and self.rated_power > 0
+            )
         return bool(self.control_entity and self.switch_entity and self.rated_power > 0)
 
     @classmethod
@@ -97,7 +111,17 @@ class ControllerConfig:
     kd_max: float
     inverter1: InverterConfig
     inverter2: InverterConfig
+    tower2_storage_type: str = "bk215"
+    xt500_soc_entity: str = ""
+    xt500_discharge_limit_entity: str = ""
+    xt500_pv_input_power_entity: str = ""
+    xt500_system_power_load_entity: str = ""
+    xt500_system_power_grid_entity: str = ""
+    xt500_grid_power_setpoint_entity: str = ""
+    xt500_max_inverter_power_setpoint_entity: str = ""
     tower2_enabled: bool = False
+    max_power_bypass_tower1: float = 1.0
+    max_power_bypass_tower2: float = 1.0
     bypass_hysteresis: float = DEFAULT_BYPASS_HYSTERESIS
     input_power_entity_tower1: str = ""
     input_power_entity_tower2: str = ""
@@ -121,10 +145,33 @@ class ControllerConfig:
     inverter2_manual: bool = False
     inverter3_manual: bool = False
     inverter4_manual: bool = False
+    deye_correction_factor: float = DEFAULT_DEYE_CORRECTION_FACTOR
+    xt500_charge_power: float = DEFAULT_XT500_CHARGE_POWER
+    tower1_active_latch: bool = False
+    tower2_active_latch: bool = False
+    xt500_active_latch: bool = False
+    last_full_charge_tower1: datetime | None = None
+    last_full_charge_tower2: datetime | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ControllerConfig:
         """Create a controller config from stored entry data."""
+        inverter1 = InverterConfig.from_dict(data["inverter1"])
+        inverter2 = InverterConfig.from_dict(data["inverter2"])
+        tower2_enabled = bool(data.get("tower2_enabled", False))
+        tower2_storage_type = str(data.get("tower2_storage_type", "bk215"))
+        if tower2_enabled and tower2_storage_type == "xt500":
+            rated_power = float(data.get("xt500_rated_power", XT500_RATED_POWER))
+            inverter3 = InverterConfig(
+                inverter_type="XT500",
+                control_entity=str(data["xt500_grid_power_setpoint_entity"]),
+                rated_power=rated_power if rated_power > 0 else XT500_RATED_POWER,
+                switch_entity=None,
+                power_sensor_entity=str(data["xt500_system_power_grid_entity"]),
+            )
+        else:
+            inverter3 = InverterConfig.from_dict(data.get("inverter3", {}))
+        inverter4 = InverterConfig.from_dict(data.get("inverter4", {}))
         return cls(
             automatic_enabled=bool(data.get("automatic_enabled", False)),
             avg_battery_soc=str(data["avg_battery_soc"]),
@@ -178,9 +225,55 @@ class ControllerConfig:
             kd_error_scale=float(data["kd_error_scale"]),
             kd_dt_ref=float(data["kd_dt_ref"]),
             kd_max=float(data["kd_max"]),
-            inverter1=InverterConfig.from_dict(data["inverter1"]),
-            inverter2=InverterConfig.from_dict(data["inverter2"]),
-            tower2_enabled=bool(data.get("tower2_enabled", False)),
+            inverter1=inverter1,
+            inverter2=inverter2,
+            tower2_enabled=tower2_enabled,
+            max_power_bypass_tower1=float(
+                data.get(
+                    "max_power_bypass_tower1",
+                    max(
+                        1.0,
+                        sum(
+                            inverter.rated_power
+                            for inverter in (inverter1, inverter2)
+                            if inverter.exists
+                        ),
+                    ),
+                )
+            ),
+            max_power_bypass_tower2=float(
+                data.get(
+                    "max_power_bypass_tower2",
+                    max(
+                        1.0,
+                        sum(
+                            inverter.rated_power
+                            for inverter in (inverter3, inverter4)
+                            if inverter.exists
+                        ),
+                    ),
+                )
+            ),
+            tower2_storage_type=tower2_storage_type,
+            xt500_soc_entity=str(data.get("xt500_soc_entity", "")),
+            xt500_discharge_limit_entity=str(
+                data.get("xt500_discharge_limit_entity", "")
+            ),
+            xt500_pv_input_power_entity=str(
+                data.get("xt500_pv_input_power_entity", "")
+            ),
+            xt500_system_power_load_entity=str(
+                data.get("xt500_system_power_load_entity", "")
+            ),
+            xt500_system_power_grid_entity=str(
+                data.get("xt500_system_power_grid_entity", "")
+            ),
+            xt500_grid_power_setpoint_entity=str(
+                data.get("xt500_grid_power_setpoint_entity", "")
+            ),
+            xt500_max_inverter_power_setpoint_entity=str(
+                data.get("xt500_max_inverter_power_setpoint_entity", "")
+            ),
             input_power_entity_tower1=str(
                 data.get("input_power_entity_tower1", "") or ""
             ),
@@ -196,15 +289,31 @@ class ControllerConfig:
             avg_battery_soc_2=str(data.get("avg_battery_soc_2", "")),
             discharge_limit_a_2=str(data.get("discharge_limit_a_2", "")),
             discharge_limit_b_2=str(data.get("discharge_limit_b_2", "")),
-            inverter3=InverterConfig.from_dict(data.get("inverter3", {})),
-            inverter4=InverterConfig.from_dict(data.get("inverter4", {})),
+            inverter3=inverter3,
+            inverter4=inverter4,
             charge_limit_start_2=float(
                 data.get("charge_limit_start_2", DEFAULT_CHARGE_LIMIT_START)
             ),
             inverter1_manual=bool(data.get("inverter1_manual", False)),
             inverter2_manual=bool(data.get("inverter2_manual", False)),
-            inverter3_manual=bool(data.get("inverter3_manual", False)),
+            inverter3_manual=bool(data.get("inverter3_manual", False))
+            and not inverter3.is_xt500,
             inverter4_manual=bool(data.get("inverter4_manual", False)),
+            deye_correction_factor=float(
+                data.get("deye_correction_factor", DEFAULT_DEYE_CORRECTION_FACTOR)
+            ),
+            xt500_charge_power=float(
+                data.get("xt500_charge_power", DEFAULT_XT500_CHARGE_POWER)
+            ),
+            tower1_active_latch=bool(data.get("tower1_active_latch", False)),
+            tower2_active_latch=bool(data.get("tower2_active_latch", False)),
+            xt500_active_latch=bool(data.get("xt500_active_latch", False)),
+            last_full_charge_tower1=dt_util.parse_datetime(
+                str(data.get("last_full_charge_tower1", ""))
+            ),
+            last_full_charge_tower2=dt_util.parse_datetime(
+                str(data.get("last_full_charge_tower2", ""))
+            ),
         )
 
 
@@ -220,8 +329,10 @@ class RuntimeState:
     system_state: str = "inactive"
     system_state_tower1: str = "inactive"
     system_state_tower2: str = "inactive"
+    system_state_xt500: str = "inactive"
     deadband_state: str = "neutral"
     boost_enabled: bool = False
+    xt500_charge_mode_enabled: bool = False
     inverter1_helper: bool = False
     inverter2_helper: bool = False
     inverter3_helper: bool = False
