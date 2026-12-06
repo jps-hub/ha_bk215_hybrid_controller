@@ -55,14 +55,33 @@
       },
       "tower2": {
         "data": {
+          "tower2_storage_type": "Storage type"
+        },
+        "description": "Choose the storage type for the optional second tower.",
+        "title": "Tower 2 (optional)"
+      },
+      "tower2_bk215": {
+        "data": {
           "avg_battery_soc_2": "Battery tower 2 level entity (optional)",
           "discharge_limit_a_2": "Battery cabinet discharge limit entity tower 2 (optional)",
           "discharge_limit_b_2": "Hybrid inverter discharge limit entity tower 2, e.g. main hybrid inverter discharge limit (optional)",
           "input_power_entity_tower2": "Tower 2 input power",
           "ev3600_tower2": "EV3600 tower 2"
         },
-        "description": "Leave all fields empty if you do not have a second tower.",
-        "title": "Tower 2 (optional)"
+        "title": "BK215 (Tower 2)"
+      },
+      "tower2_xt500": {
+        "data": {
+          "xt500_soc_entity": "XT500 storage level",
+          "xt500_discharge_limit_entity": "XT500 discharge limit entity",
+          "xt500_pv_input_power_entity": "XT500 PV input power entity",
+          "xt500_system_power_load_entity": "XT500 load connection system power entity",
+          "xt500_system_power_grid_entity": "XT500 grid connection system power entity",
+          "xt500_grid_power_setpoint_entity": "XT500 grid connection power setpoint entity",
+          "xt500_max_inverter_power_setpoint_entity": "XT500 maximum inverter power setpoint entity",
+          "xt500_rated_power": "XT500 inverter rated power"
+        },
+        "title": "XT500 (Tower 2)"
       },
       "ev3600_tower2": {
         "data": {
@@ -156,14 +175,32 @@
       },
       "tower2": {
         "data": {
+          "tower2_storage_type": "Storage type"
+        },
+        "title": "Tower 2"
+      },
+      "tower2_bk215": {
+        "data": {
           "avg_battery_soc_2": "Battery tower 2 level entity (optional)",
           "discharge_limit_a_2": "Battery cabinet discharge limit entity tower 2 (optional)",
           "discharge_limit_b_2": "Hybrid inverter discharge limit entity tower 2 (optional)",
           "input_power_entity_tower2": "Tower 2 input power",
           "ev3600_tower2": "EV3600 tower 2"
         },
-        "description": "Leave all fields empty if you do not have a second tower.",
-        "title": "Tower 2 (optional)"
+        "title": "BK215 (Tower 2)"
+      },
+      "tower2_xt500": {
+        "data": {
+          "xt500_soc_entity": "XT500 storage level",
+          "xt500_discharge_limit_entity": "XT500 discharge limit entity",
+          "xt500_pv_input_power_entity": "XT500 PV input power entity",
+          "xt500_system_power_load_entity": "XT500 load connection system power entity",
+          "xt500_system_power_grid_entity": "XT500 grid connection system power entity",
+          "xt500_grid_power_setpoint_entity": "XT500 grid connection power setpoint entity",
+          "xt500_max_inverter_power_setpoint_entity": "XT500 maximum inverter power setpoint entity",
+          "xt500_rated_power": "XT500 inverter rated power"
+        },
+        "title": "XT500 (Tower 2)"
       },
       "ev3600_tower2": {
         "data": {
@@ -260,6 +297,12 @@
       "start_bypass_tower2": {
         "name": "Start bypass tower 2"
       },
+      "max_power_bypass_tower1": {
+        "name": "Max inverter power bypass tower 1"
+      },
+      "max_power_bypass_tower2": {
+        "name": "Max inverter power bypass tower 2"
+      },
       "charge_limit_start": {
         "name": "Feed-in start threshold tower 1"
       },
@@ -271,6 +314,12 @@
       },
       "offset": {
         "name": "Power sensor offset"
+      },
+      "deye_correction_factor": {
+        "name": "Deye correction factor"
+      },
+      "xt500_charge_power": {
+        "name": "XT500 charge power"
       },
       "deadband_min": {
         "name": "Deadband minimum"
@@ -321,6 +370,24 @@
           "both_manual_tower2": "Both inverters manual"
         }
       },
+      "system_state_xt500": {
+        "name": "System state XT500",
+        "state": {
+          "inactive": "Inactive",
+          "bypass": "Bypass",
+          "soc_low": "Battery level low",
+          "failure": "Failure",
+          "active": "Active",
+          "standby": "Standby",
+          "charge": "Charge"
+        }
+      },
+      "last_full_charge_tower1": {
+        "name": "Last full charge tower 1"
+      },
+      "last_full_charge_tower2": {
+        "name": "Last full charge tower 2"
+      },
       "deadband_state": {
         "name": "Deadband state",
         "state": {
@@ -350,6 +417,9 @@
       "inverter3_output": {
         "name": "Inverter 3 output value"
       },
+      "xt500_output": {
+        "name": "XT500 inverter output value"
+      },
       "inverter4_output": {
         "name": "Inverter 4 output value"
       },
@@ -366,6 +436,9 @@
       },
       "bypass_tower2": {
         "name": "Bypass tower 2"
+      },
+      "xt500_charge_mode": {
+        "name": "XT500 charge mode"
       },
       "automatic": {
         "name": "Automatic"
@@ -404,6 +477,13 @@
       "options": {
         "yes": "Yes",
         "no": "No"
+      }
+    },
+    "tower2_storage_type": {
+      "options": {
+        "none": "None",
+        "bk215": "BK215",
+        "xt500": "XT500"
       }
     }
   }
