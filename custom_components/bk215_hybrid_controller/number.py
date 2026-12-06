@@ -1,7 +1,5 @@
 """Number platform for the BK215 hybrid controller integration."""
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 
 from homeassistant.components.number import (
@@ -17,10 +15,12 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
     DEFAULT_CHARGE_LIMIT_START,
+    DEFAULT_DEYE_CORRECTION_FACTOR,
     DEFAULT_MAX_POWER_INVERTER,
     DEFAULT_MIN_POWER_INVERTER,
     DEFAULT_OFFSET,
     DEFAULT_START_BYPASS,
+    DEFAULT_XT500_CHARGE_POWER,
     DOMAIN,
 )
 from .controller import BK215HybridController
@@ -36,6 +36,7 @@ class BK215HybridControllerNumberEntityDescription(NumberEntityDescription):
     setter: str
     option_key: str
     requires_tower2: bool = False
+    requires_xt500: bool = False
 
 
 NUMBER_DESCRIPTIONS: tuple[BK215HybridControllerNumberEntityDescription, ...] = (
@@ -111,6 +112,35 @@ NUMBER_DESCRIPTIONS: tuple[BK215HybridControllerNumberEntityDescription, ...] = 
         option_key="offset",
     ),
     BK215HybridControllerNumberEntityDescription(
+        key="deye_correction_factor",
+        name=None,
+        translation_key="deye_correction_factor",
+        entity_category=EntityCategory.CONFIG,
+        native_min_value=0,
+        native_max_value=20,
+        native_step=1,
+        native_unit_of_measurement="%",
+        mode=NumberMode.BOX,
+        value_attr="deye_correction_factor_value",
+        setter="async_set_deye_correction_factor",
+        option_key="deye_correction_factor",
+    ),
+    BK215HybridControllerNumberEntityDescription(
+        key="xt500_charge_power",
+        name=None,
+        translation_key="xt500_charge_power",
+        entity_category=EntityCategory.CONFIG,
+        native_min_value=-2400,
+        native_max_value=0,
+        native_step=1,
+        native_unit_of_measurement=UnitOfPower.WATT,
+        mode=NumberMode.BOX,
+        value_attr="xt500_charge_power_value",
+        setter="async_set_xt500_charge_power",
+        option_key="xt500_charge_power",
+        requires_xt500=True,
+    ),
+    BK215HybridControllerNumberEntityDescription(
         key="start_bypass_tower1",
         name=None,
         translation_key="start_bypass_tower1",
@@ -137,6 +167,35 @@ NUMBER_DESCRIPTIONS: tuple[BK215HybridControllerNumberEntityDescription, ...] = 
         value_attr="start_bypass_tower2_value",
         setter="async_set_start_bypass_tower2",
         option_key="start_bypass_tower2",
+        requires_tower2=True,
+    ),
+    BK215HybridControllerNumberEntityDescription(
+        key="max_power_bypass_tower1",
+        name=None,
+        translation_key="max_power_bypass_tower1",
+        entity_category=EntityCategory.CONFIG,
+        native_min_value=1,
+        native_max_value=1,
+        native_step=1,
+        native_unit_of_measurement=UnitOfPower.WATT,
+        mode=NumberMode.BOX,
+        value_attr="max_power_bypass_tower1_value",
+        setter="async_set_max_power_bypass_tower1",
+        option_key="max_power_bypass_tower1",
+    ),
+    BK215HybridControllerNumberEntityDescription(
+        key="max_power_bypass_tower2",
+        name=None,
+        translation_key="max_power_bypass_tower2",
+        entity_category=EntityCategory.CONFIG,
+        native_min_value=1,
+        native_max_value=1,
+        native_step=1,
+        native_unit_of_measurement=UnitOfPower.WATT,
+        mode=NumberMode.BOX,
+        value_attr="max_power_bypass_tower2_value",
+        setter="async_set_max_power_bypass_tower2",
+        option_key="max_power_bypass_tower2",
         requires_tower2=True,
     ),
     BK215HybridControllerNumberEntityDescription(
@@ -181,6 +240,7 @@ async def async_setup_entry(
         BK215HybridControllerNumber(controller, entry, description)
         for description in NUMBER_DESCRIPTIONS
         if not description.requires_tower2 or controller.config.tower2_enabled
+        if not description.requires_xt500 or controller.has_xt500
     )
 
 
@@ -226,16 +286,22 @@ class BK215HybridControllerNumber(NumberEntity):
                     return int(DEFAULT_MIN_POWER_INVERTER)
                 case "offset":
                     return int(DEFAULT_OFFSET)
+                case "deye_correction_factor":
+                    return int(DEFAULT_DEYE_CORRECTION_FACTOR)
+                case "xt500_charge_power":
+                    return int(DEFAULT_XT500_CHARGE_POWER)
                 case "start_bypass_tower1" | "start_bypass_tower2":
                     return int(DEFAULT_START_BYPASS)
                 case _:
                     return 0
-        native_value = int(round(float(value)))
+        native_value = round(float(value))
         if self.entity_description.option_key in {
             "max_power_inverter",
             "min_power_inverter",
+            "max_power_bypass_tower1",
+            "max_power_bypass_tower2",
         }:
-            return min(native_value, int(round(self.native_max_value)))
+            return min(native_value, round(self.native_max_value))
         return native_value
 
     @property
@@ -245,11 +311,15 @@ class BK215HybridControllerNumber(NumberEntity):
             return float(self._controller.max_power_inverter_limit_value)
         if self.entity_description.option_key == "min_power_inverter":
             return float(self._controller.min_power_inverter_limit_value)
+        if self.entity_description.option_key == "max_power_bypass_tower1":
+            return self._controller.max_power_bypass_tower1_limit_value
+        if self.entity_description.option_key == "max_power_bypass_tower2":
+            return self._controller.max_power_bypass_tower2_limit_value
         return float(self.entity_description.native_max_value or 0)
 
     async def async_set_native_value(self, value: float) -> None:
         """Update the runtime and persisted number value."""
-        int_value = min(int(round(value)), int(round(self.native_max_value)))
+        int_value = min(round(value), round(self.native_max_value))
         getattr(self._controller, self.entity_description.setter)(int_value)
         self.hass.config_entries.async_update_entry(
             self._entry,
