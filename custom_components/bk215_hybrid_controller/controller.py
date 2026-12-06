@@ -1,7 +1,5 @@
 """Runtime controller for the BK215 hybrid controller integration."""
 
-from __future__ import annotations
-
 import asyncio
 from collections.abc import Callable
 from datetime import datetime
@@ -11,11 +9,14 @@ import time
 
 from homeassistant.const import STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_state_change_event,
     async_track_time_interval,
 )
+from homeassistant.helpers.start import async_at_started
+from homeassistant.util import dt as dt_util
 
 from .const import (
     APSYSTEMS_HYSTERESIS,
@@ -29,6 +30,7 @@ from .const import (
     MIN_APSYSTEMS_POWER_SINGLE,
     PID_POST_CYCLE_DELAY,
     UPDATE_DEBOUNCE,
+    XT500_HYSTERESIS,
 )
 from .models import ControllerConfig, InverterConfig, RuntimeState
 
@@ -38,20 +40,37 @@ _LOGGER = logging.getLogger(__name__)
 class BK215HybridController:
     """Controller that replaces the script-based pipeline."""
 
-    def __init__(self, hass: HomeAssistant, config: ControllerConfig) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        config: ControllerConfig,
+        persist_option: Callable[[str, str | bool], None] | None = None,
+    ) -> None:
         """Initialize the controller."""
         self.hass = hass
         self.config = config
+        self._persist_option = persist_option
+        self._tower_full: dict[int, bool] = {}
         self.state = RuntimeState()
         self._unsubs: list[Callable[[], None]] = []
         self._state_listeners: list[Callable[[], None]] = []
         self._lock = asyncio.Lock()
         self._rerun_requested = False
+        self._cycle_cancelled = False
         self._stopped = False
+        self._started = False
+        self._missing_inputs: tuple[str, ...] = ()
+        self._unavailable_towers: set[int] = set()
+        self._xt500_reset_pending = False
+        self._xt500_reset_scheduled = False
+        self._xt500_reset_force_zero = False
         self._debounce_unsub: Callable[[], None] | None = None
+        self._start_unsub: Callable[[], None] | None = None
 
     async def async_start(self) -> None:
         """Start listeners and the periodic loop."""
+        self._xt500_reset_pending = self.has_xt500
+        self._update_full_charge_timestamps()
         self.state.automatic_enabled = self.config.automatic_enabled
         self.state.boost_enabled = False
         self.state.inverter1_manual = self.config.inverter1_manual
@@ -90,6 +109,17 @@ class BK215HybridController:
             tracked_entities.append(self.config.inverter2.switch_entity)
         if self.config.tower2_enabled:
             tracked_entities.append(self.config.avg_battery_soc_2)
+            if self.config.tower2_storage_type == "xt500":
+                tracked_entities.extend(
+                    (
+                        self.config.xt500_soc_entity,
+                        self.config.xt500_discharge_limit_entity,
+                        self.config.xt500_pv_input_power_entity,
+                        self.config.xt500_system_power_grid_entity,
+                        self.config.xt500_grid_power_setpoint_entity,
+                        self.config.xt500_max_inverter_power_setpoint_entity,
+                    )
+                )
         if self.config.ev3600_tower1_enabled:
             tracked_entities.extend(
                 (
@@ -123,7 +153,7 @@ class BK215HybridController:
                 self.config.interval,
             )
         )
-        self._request_control_cycle()
+        self._start_unsub = async_at_started(self.hass, self._start_after_bootstrap)
 
     async def async_stop(self) -> None:
         """Stop listeners."""
@@ -134,6 +164,14 @@ class BK215HybridController:
         if self._debounce_unsub:
             self._debounce_unsub()
             self._debounce_unsub = None
+        if self._start_unsub:
+            self._start_unsub()
+            self._start_unsub = None
+        async with self._lock:
+            if self.has_xt500:
+                self._xt500_reset_pending = True
+                self._xt500_reset_force_zero |= self.state.xt500_charge_mode_enabled
+                await self._async_reset_xt500_charge_setpoint()
 
     @callback
     def async_add_state_listener(
@@ -230,6 +268,13 @@ class BK215HybridController:
         return self._get_float(self.config.inverter4.control_entity)
 
     @property
+    def xt500_last_output(self) -> float:
+        """Return the XT500 grid power setpoint in watts."""
+        if not self.state.automatic_enabled or not self.config.inverter3.is_xt500:
+            return 0.0
+        return self._get_float(self.config.xt500_grid_power_setpoint_entity)
+
+    @property
     def inverter2_switch_on(self) -> bool:
         """Return the actual on/off state of the inverter 2 switch entity."""
         return self.config.inverter2.exists and self._is_on(
@@ -242,9 +287,43 @@ class BK215HybridController:
         return self.config.inverter2.exists
 
     @property
+    def has_xt500(self) -> bool:
+        """Return whether tower 2 uses an XT500."""
+        return self.config.tower2_enabled and self.config.inverter3.is_xt500
+
+    @property
+    def xt500_charge_mode_enabled(self) -> bool:
+        """Return whether XT500 grid charging is enabled."""
+        return self.state.xt500_charge_mode_enabled
+
+    @property
+    def xt500_charge_power_value(self) -> float:
+        """Return the XT500 grid charge power in watts."""
+        return self.config.xt500_charge_power
+
+    @callback
+    def async_set_xt500_charge_mode_enabled(self, enabled: bool) -> None:
+        """Enable or disable XT500 grid charging."""
+        if not enabled and self.state.xt500_charge_mode_enabled:
+            self._xt500_reset_force_zero = True
+        self.state.xt500_charge_mode_enabled = enabled
+        if not enabled:
+            self._xt500_reset_pending = True
+            self._request_xt500_reset()
+        self._notify_state_listeners()
+        self._request_control_cycle()
+
+    @callback
+    def async_set_xt500_charge_power(self, value: float) -> None:
+        """Set the XT500 grid charge power in watts."""
+        self.config.xt500_charge_power = value
+        self._notify_state_listeners()
+        self._request_control_cycle()
+
+    @property
     def has_inverter3(self) -> bool:
         """Return whether a third inverter (tower 2) is configured."""
-        return self.config.inverter3.exists
+        return self.config.inverter3.exists and not self.config.inverter3.is_xt500
 
     @property
     def has_inverter4(self) -> bool:
@@ -346,6 +425,11 @@ class BK215HybridController:
         return self.config.deadband_max
 
     @property
+    def deye_correction_factor_value(self) -> float:
+        """Return the Deye correction factor in percent."""
+        return self.config.deye_correction_factor
+
+    @property
     def offset_value(self) -> float:
         """Return the active offset value."""
         return self.config.offset
@@ -359,6 +443,46 @@ class BK215HybridController:
     def start_bypass_tower2_value(self) -> float:
         """Return the configured bypass start value for tower 2."""
         return self.config.start_bypass_tower2
+
+    @property
+    def max_power_bypass_tower1_value(self) -> float:
+        """Return the bypass power limit for tower 1."""
+        return min(
+            self.config.max_power_bypass_tower1,
+            self.max_power_bypass_tower1_limit_value,
+        )
+
+    @property
+    def max_power_bypass_tower1_limit_value(self) -> float:
+        """Return tower 1's total rated inverter power."""
+        return max(
+            1.0,
+            sum(
+                inverter.rated_power
+                for inverter in (self.config.inverter1, self.config.inverter2)
+                if inverter.exists
+            ),
+        )
+
+    @property
+    def max_power_bypass_tower2_value(self) -> float:
+        """Return the bypass power limit for tower 2."""
+        return min(
+            self.config.max_power_bypass_tower2,
+            self.max_power_bypass_tower2_limit_value,
+        )
+
+    @property
+    def max_power_bypass_tower2_limit_value(self) -> float:
+        """Return tower 2's total rated inverter power."""
+        return max(
+            1.0,
+            sum(
+                inverter.rated_power
+                for inverter in (self.config.inverter3, self.config.inverter4)
+                if inverter.exists
+            ),
+        )
 
     @property
     def charge_limit_start_value(self) -> float:
@@ -420,9 +544,18 @@ class BK215HybridController:
     @callback
     def async_set_automatic_enabled(self, enabled: bool) -> None:
         """Enable or disable the automatic control loop."""
+        reset_xt500 = not enabled and self.has_xt500
         self.state.automatic_enabled = enabled
         self._rerun_requested = False
         if not enabled:
+            self._cycle_cancelled = True
+            self._set_tower_active_latch(1, False)
+            self._set_tower_active_latch(2, False)
+            self._set_xt500_active_latch(False)
+            if reset_xt500:
+                self.state.xt500_charge_mode_enabled = False
+                self._xt500_reset_pending = True
+                self._xt500_reset_force_zero = True
             self.state.boost_enabled = False
             self.state.inverter1_helper = False
             self.state.inverter2_helper = False
@@ -431,12 +564,16 @@ class BK215HybridController:
             self.state.integral = 0.0
             self.state.last_target = 0.0
             self.state.last_error = 0.0
+            self.state.last_grid_power = 0.0
             self.state.deadband_filtered_error = 0.0
             self.state.deadband_state = "neutral"
             self.state.system_state = "inactive"
             self.state.system_state_tower1 = "inactive"
             self.state.system_state_tower2 = "inactive"
+            self.state.system_state_xt500 = "inactive"
             self.state.hold_until = 0.0
+            if reset_xt500:
+                self._request_xt500_reset()
         self._notify_state_listeners()
         if enabled:
             self._request_control_cycle()
@@ -452,6 +589,13 @@ class BK215HybridController:
     def async_set_deadband_max(self, value: float) -> None:
         """Set the active deadband maximum."""
         self.config.deadband_max = value
+        self._notify_state_listeners()
+        self._request_control_cycle()
+
+    @callback
+    def async_set_deye_correction_factor(self, value: float) -> None:
+        """Set the Deye output correction factor in percent."""
+        self.config.deye_correction_factor = value
         self._notify_state_listeners()
         self._request_control_cycle()
 
@@ -473,6 +617,24 @@ class BK215HybridController:
     def async_set_start_bypass_tower2(self, value: float) -> None:
         """Set the bypass start value for tower 2."""
         self.config.start_bypass_tower2 = value
+        self._notify_state_listeners()
+        self._request_control_cycle()
+
+    @callback
+    def async_set_max_power_bypass_tower1(self, value: float) -> None:
+        """Set tower 1's maximum bypass power."""
+        self.config.max_power_bypass_tower1 = min(
+            max(1.0, value), self.max_power_bypass_tower1_limit_value
+        )
+        self._notify_state_listeners()
+        self._request_control_cycle()
+
+    @callback
+    def async_set_max_power_bypass_tower2(self, value: float) -> None:
+        """Set tower 2's maximum bypass power."""
+        self.config.max_power_bypass_tower2 = min(
+            max(1.0, value), self.max_power_bypass_tower2_limit_value
+        )
         self._notify_state_listeners()
         self._request_control_cycle()
 
@@ -575,9 +737,47 @@ class BK215HybridController:
     @callback
     def _request_control_cycle(self) -> None:
         """Request a control cycle if automatic mode is enabled."""
-        if not self.state.automatic_enabled:
+        if self._stopped or not self._started or not self.state.automatic_enabled:
             return
         self.hass.async_create_task(self._run_control_cycle())
+
+    def _control_cycle_cancelled(self) -> bool:
+        """Return whether the current control cycle must stop."""
+        return (
+            self._stopped or not self.state.automatic_enabled or self._cycle_cancelled
+        )
+
+    @callback
+    def _start_after_bootstrap(self, _hass: HomeAssistant) -> None:
+        """Allow control cycles once Home Assistant has started."""
+        self._start_unsub = None
+        if not self._stopped:
+            self._started = True
+            self._request_xt500_reset()
+            self._request_control_cycle()
+
+    @callback
+    def _request_xt500_reset(self) -> None:
+        """Schedule a pending XT500 reset once the controller is started."""
+        if (
+            self._stopped
+            or not self._started
+            or not self._xt500_reset_pending
+            or self._xt500_reset_scheduled
+            or self.state.xt500_charge_mode_enabled
+        ):
+            return
+        self._xt500_reset_scheduled = True
+        self.hass.async_create_task(self._async_retry_xt500_reset())
+
+    async def _async_retry_xt500_reset(self) -> None:
+        """Retry a pending reset without overlapping the control cycle."""
+        try:
+            async with self._lock:
+                if not self._stopped and not self.state.xt500_charge_mode_enabled:
+                    await self._async_reset_xt500_charge_setpoint()
+        finally:
+            self._xt500_reset_scheduled = False
 
     def _helper_state_for(self, inverter: InverterConfig) -> bool:
         """Return the internal helper state for an inverter."""
@@ -611,8 +811,32 @@ class BK215HybridController:
             self.state.inverter4_helper = enabled
 
     @callback
+    def _update_full_charge_timestamps(self) -> None:
+        """Store the time a tower reaches or leaves 100% SOC."""
+        towers = [(1, self.config.avg_battery_soc)]
+        if self.config.tower2_enabled:
+            towers.append((2, self.config.avg_battery_soc_2))
+        for tower, soc_entity in towers:
+            if not self._is_state_available(soc_entity):
+                continue
+            full = self._get_float(soc_entity) >= 100
+            previous = self._tower_full.get(tower)
+            self._tower_full[tower] = full
+            if previous is None:
+                if not full or getattr(self.config, f"last_full_charge_tower{tower}"):
+                    continue
+            elif previous == full:
+                continue
+            now = dt_util.utcnow()
+            setattr(self.config, f"last_full_charge_tower{tower}", now)
+            if self._persist_option:
+                self._persist_option(f"last_full_charge_tower{tower}", now.isoformat())
+            self._notify_state_listeners()
+
+    @callback
     def _handle_interval(self, _now: datetime) -> None:
         """Handle the periodic trigger."""
+        self._request_xt500_reset()
         if not self.state.automatic_enabled:
             return
         self._schedule_run(immediate=True)
@@ -620,6 +844,8 @@ class BK215HybridController:
     @callback
     def _handle_state_change(self, event: Event[EventStateChangedData]) -> None:
         """Handle relevant entity changes."""
+        self._update_full_charge_timestamps()
+        self._request_xt500_reset()
         if not self.state.automatic_enabled:
             return
         self._schedule_run(immediate=False)
@@ -627,6 +853,8 @@ class BK215HybridController:
     @callback
     def _schedule_run(self, immediate: bool) -> None:
         """Debounce control cycle execution."""
+        if self._stopped or not self._started:
+            return
         if immediate:
             self.hass.async_create_task(self._run_control_cycle())
             return
@@ -644,42 +872,265 @@ class BK215HybridController:
     def _debounced_run(self, _now: datetime) -> None:
         """Run a delayed control cycle."""
         self._debounce_unsub = None
-        self.hass.async_create_task(self._run_control_cycle())
+        self._request_control_cycle()
 
     async def _run_control_cycle(self) -> None:
         """Ensure only one control cycle runs at a time."""
-        if self._stopped or not self.state.automatic_enabled:
+        if self._stopped or not self._started or not self.state.automatic_enabled:
             return
         if self._lock.locked():
             self._rerun_requested = True
             return
 
         async with self._lock:
-            while True:
+            while not self._stopped and self.state.automatic_enabled:
+                self._cycle_cancelled = False
                 self._rerun_requested = False
-                await self._async_control_cycle()
+                if (
+                    self._xt500_reset_pending
+                    and not self.state.xt500_charge_mode_enabled
+                ):
+                    await self._async_reset_xt500_charge_setpoint()
+                global_missing = self._missing_global_inputs()
+                towers = (1, 2) if self.config.tower2_enabled else (1,)
+                tower_missing = {
+                    tower: self._missing_tower_inputs(tower) for tower in towers
+                }
+                if (
+                    2 in tower_missing
+                    and self._xt500_reset_pending
+                    and not self.state.xt500_charge_mode_enabled
+                ):
+                    tower_missing[2] += (self.config.xt500_grid_power_setpoint_entity,)
+                missing_inputs = global_missing + tuple(
+                    item for tower in towers for item in tower_missing[tower]
+                )
+                self._unavailable_towers = {
+                    tower for tower in towers if global_missing or tower_missing[tower]
+                }
+                if missing_inputs:
+                    if missing_inputs != self._missing_inputs:
+                        _LOGGER.warning(
+                            "Required control inputs unavailable: %s",
+                            ", ".join(missing_inputs),
+                        )
+                    self._missing_inputs = missing_inputs
+                    for tower in self._unavailable_towers:
+                        await self._async_stop_for_missing_inputs(tower)
+                        for inverter in self._tower_inverters(tower):
+                            self._set_helper_state_for(inverter, False)
+                        if tower == 1:
+                            self.state.system_state_tower1 = "failure"
+                        else:
+                            self.state.system_state_tower2 = "failure"
+                            if self.has_xt500:
+                                self.state.system_state_xt500 = "failure"
+                else:
+                    self._missing_inputs = ()
+                if not self._control_cycle_cancelled() and len(
+                    self._unavailable_towers
+                ) < len(towers):
+                    await self._async_control_cycle()
                 self._notify_state_listeners()
-                if not self._rerun_requested:
+                if not self._rerun_requested and not self._cycle_cancelled:
                     break
+
+    def _missing_global_inputs(self) -> tuple[str, ...]:
+        """Return unavailable inputs required by every tower."""
+        missing = []
+        if not math.isfinite(
+            self._get_float(self.config.power_sensor_entity, math.nan)
+        ):
+            missing.append(self.config.power_sensor_entity)
+        if not self.hass.services.has_service("number", "set_value"):
+            missing.append("number.set_value")
+        return tuple(missing)
+
+    def _tower_inverters(self, tower: int) -> tuple[InverterConfig, InverterConfig]:
+        """Return the configured inverters belonging to a tower."""
+        if tower == 1:
+            return self.config.inverter1, self.config.inverter2
+        return self.config.inverter3, self.config.inverter4
+
+    def _inverter_tower_unavailable(self, inverter: InverterConfig) -> bool:
+        """Return whether the inverter's tower is unavailable."""
+        tower = 1 if any(inverter is item for item in self._tower_inverters(1)) else 2
+        return tower in self._unavailable_towers
+
+    def _missing_tower_inputs(self, tower: int) -> tuple[str, ...]:
+        """Return inputs and services required by one tower."""
+        if tower == 1:
+            entities = [
+                self.config.avg_battery_soc,
+                self.config.discharge_limit_a,
+                self.config.discharge_limit_b,
+            ]
+            bypass_enabled = self.state.bypass_tower1_enabled
+            input_power = self.config.input_power_entity_tower1
+            ev_enabled = self.config.ev3600_tower1_enabled
+            ev_switch = self.config.ev3600_charge_mode_tower1
+            ev_power = self.config.ev3600_charge_power_tower1
+        else:
+            entities = [
+                self.config.avg_battery_soc_2,
+                self.config.discharge_limit_a_2,
+                self.config.discharge_limit_b_2,
+            ]
+            bypass_enabled = self.state.bypass_tower2_enabled
+            input_power = (
+                self.config.xt500_pv_input_power_entity
+                if self.has_xt500
+                else self.config.input_power_entity_tower2
+            )
+            ev_enabled = self.config.ev3600_tower2_enabled
+            ev_switch = self.config.ev3600_charge_mode_tower2
+            ev_power = self.config.ev3600_charge_power_tower2
+        if tower == 2 and self.has_xt500:
+            entities.extend(
+                (
+                    self.config.xt500_soc_entity,
+                    self.config.xt500_discharge_limit_entity,
+                    self.config.xt500_max_inverter_power_setpoint_entity,
+                )
+            )
+        if bypass_enabled and input_power:
+            entities.append(input_power)
+        switches = []
+        if ev_enabled:
+            switches.append(ev_switch)
+            entities.append(ev_power)
+        inverters = tuple(
+            inverter
+            for inverter in self._tower_inverters(tower)
+            if inverter.exists and not self._is_manual(inverter)
+        )
+        entities.extend(
+            inverter.control_entity for inverter in inverters if inverter.control_entity
+        )
+        entities.extend(
+            inverter.power_sensor_entity
+            for inverter in inverters
+            if not inverter.is_deye and inverter.power_sensor_entity
+        )
+        missing = [
+            entity
+            for entity in entities
+            if not math.isfinite(self._get_float(entity, math.nan))
+        ]
+        missing.extend(
+            entity for entity in switches if not self._is_state_available(entity)
+        )
+        missing.extend(
+            inverter.switch_entity
+            for inverter in inverters
+            if inverter.switch_entity
+            and not self._is_state_available(inverter.switch_entity)
+        )
+        if any(inverter.switch_entity for inverter in inverters):
+            missing.extend(
+                f"switch.{service}"
+                for service in ("turn_on", "turn_off")
+                if not self.hass.services.has_service("switch", service)
+            )
+        return tuple(missing)
+
+    async def _async_stop_for_missing_inputs(self, tower: int | None = None) -> None:
+        """Try to stop controllable inverters while required inputs are missing."""
+        towers = (tower,) if tower is not None else (1, 2)
+        for inverter in (
+            inverter
+            for tower_number in towers
+            for inverter in self._tower_inverters(tower_number)
+        ):
+            if not inverter.exists or self._is_manual(inverter):
+                continue
+            if (
+                inverter.control_entity
+                and self._is_state_available(inverter.control_entity)
+                and self.hass.services.has_service("number", "set_value")
+            ):
+                safe_value = MIN_APSYSTEMS_POWER_SINGLE if inverter.is_apsystems else 0
+                if self._get_float(inverter.control_entity, math.nan) != safe_value:
+                    try:
+                        await self.hass.services.async_call(
+                            "number",
+                            "set_value",
+                            {"entity_id": inverter.control_entity, "value": safe_value},
+                            blocking=True,
+                        )
+                    except HomeAssistantError:
+                        _LOGGER.exception("Unable to reset %s", inverter.control_entity)
+            if (
+                inverter.switch_entity
+                and self._is_on(inverter.switch_entity)
+                and self.hass.services.has_service("switch", "turn_off")
+            ):
+                try:
+                    await self.hass.services.async_call(
+                        "switch",
+                        "turn_off",
+                        {"entity_id": inverter.switch_entity},
+                        blocking=True,
+                    )
+                except HomeAssistantError:
+                    _LOGGER.exception("Unable to turn off %s", inverter.switch_entity)
 
     async def _async_control_cycle(self) -> None:
         """Execute one full control cycle."""
+        self._update_bypass_state()
+        if (
+            self.state.xt500_charge_mode_enabled
+            and self.has_xt500
+            and self._get_float(self.config.xt500_soc_entity) >= 100
+        ):
+            self.state.xt500_charge_mode_enabled = False
+            self._xt500_reset_pending = True
+            self._xt500_reset_force_zero = True
+        if (
+            self.has_xt500
+            and self._xt500_reset_pending
+            and not self.state.xt500_charge_mode_enabled
+        ):
+            await self._async_reset_xt500_charge_setpoint()
+            if self._xt500_reset_pending:
+                self._unavailable_towers.add(2)
+        if self._control_cycle_cancelled():
+            return
+        self.state.system_state_xt500 = self._calculate_xt500_system_state()
+        if self.config.inverter3.is_xt500:
+            self.state.inverter3_helper = self.state.system_state_xt500 in {
+                "active",
+                "bypass",
+            }
+            if self.state.system_state_xt500 == "charge":
+                await self._async_apply_xt500_charge()
+
+        if self._control_cycle_cancelled():
+            return
         started_any = await self._async_start_inverters_if_needed()
+        if self._control_cycle_cancelled():
+            return
         if started_any:
             self.state.integral = 0.0
             self.state.last_error = 0.0
             self.state.last_target = 0.0
 
         previous_state = self.state.system_state
-        self.state.system_state = self._calculate_system_state()
-        self._update_bypass_state()
+        new_state = self._calculate_system_state()
         (
             self.state.system_state_tower1,
             self.state.system_state_tower2,
         ) = self._calculate_tower_states()
+        if 1 in self._unavailable_towers:
+            self.state.system_state_tower1 = "failure"
+        if 2 in self._unavailable_towers:
+            self.state.system_state_tower2 = "failure"
 
-        if self.state.system_state != previous_state:
-            await self._apply_protection_state(self.state.system_state)
+        if new_state != previous_state:
+            await self._apply_protection_state(new_state)
+            if self._control_cycle_cancelled():
+                return
+            self.state.system_state = new_state
 
         if self.state.system_state in {
             "soc_low",
@@ -711,6 +1162,8 @@ class BK215HybridController:
 
         if boost_on:
             await self._async_apply_boost()
+            if self._control_cycle_cancelled():
+                return
             await self._async_apply_bypass()
             await self._async_apply_tower_safety()
             await self._async_apply_ev3600_protection()
@@ -718,6 +1171,8 @@ class BK215HybridController:
             return
 
         await self._async_apply_pid()
+        if self._control_cycle_cancelled():
+            return
         await self._async_apply_bypass()
         await self._async_apply_tower_safety()
         await self._async_apply_ev3600_protection()
@@ -762,12 +1217,67 @@ class BK215HybridController:
             await self._async_apply_bypass_to_inverters(
                 (self.config.inverter1, self.config.inverter2),
                 self.config.input_power_entity_tower1,
+                self.max_power_bypass_tower1_value,
             )
         if self.state.bypass_tower2_active and not self._bypass_tower_requires_pid(2):
-            await self._async_apply_bypass_to_inverters(
-                (self.config.inverter3, self.config.inverter4),
-                self.config.input_power_entity_tower2,
-            )
+            if self.config.inverter3.is_xt500:
+                await self._async_apply_xt500_bypass()
+            else:
+                await self._async_apply_bypass_to_inverters(
+                    (self.config.inverter3, self.config.inverter4),
+                    self.config.input_power_entity_tower2,
+                    self.max_power_bypass_tower2_value,
+                )
+
+    async def _async_apply_xt500_charge(self) -> None:
+        """Write the configured charge power to the XT500 grid power setpoint."""
+        if self._control_cycle_cancelled() or not self.state.xt500_charge_mode_enabled:
+            return
+        entity_id = self.config.xt500_grid_power_setpoint_entity
+        value = int(self.config.xt500_charge_power)
+        if math.fabs(value - self._get_float(entity_id)) <= XT500_HYSTERESIS:
+            return
+        self._xt500_reset_pending = True
+        self._xt500_reset_force_zero = True
+        await self.hass.services.async_call(
+            "number",
+            "set_value",
+            {"entity_id": entity_id, "value": value},
+            blocking=True,
+        )
+
+    async def _async_reset_xt500_charge_setpoint(self) -> None:
+        """Reset the XT500 grid setpoint when leaving charge mode."""
+        entity_id = self.config.xt500_grid_power_setpoint_entity
+        current = self._get_float(entity_id, math.nan)
+        if not entity_id or not math.isfinite(current):
+            return
+        if current < 0 or self._xt500_reset_force_zero:
+            if not self.hass.services.has_service("number", "set_value"):
+                return
+            try:
+                await self.hass.services.async_call(
+                    "number",
+                    "set_value",
+                    {"entity_id": entity_id, "value": 0},
+                    blocking=True,
+                )
+            except HomeAssistantError:
+                _LOGGER.exception("Unable to reset XT500 charge setpoint")
+                return
+        self._xt500_reset_pending = False
+        self._xt500_reset_force_zero = False
+
+    async def _async_apply_xt500_bypass(self) -> None:
+        """Set the single XT500 inverter to the PV input power within its limits."""
+        max_setpoint = max(
+            0.0, self._get_float(self.config.xt500_max_inverter_power_setpoint_entity)
+        )
+        await self._async_apply_bypass_to_inverters(
+            (self.config.inverter3,),
+            self.config.xt500_pv_input_power_entity,
+            min(self.max_power_bypass_tower2_value, max_setpoint),
+        )
 
     def _bypass_requires_pid(self) -> bool:
         """Return whether an active bypass tower needs normal PID regulation."""
@@ -778,13 +1288,20 @@ class BK215HybridController:
         if tower == 1:
             if not self.state.bypass_tower1_active:
                 return False
-            inverters = (self.config.inverter1, self.config.inverter2)
+            inverters: tuple[InverterConfig, ...] = (
+                self.config.inverter1,
+                self.config.inverter2,
+            )
             input_power_entity = self.config.input_power_entity_tower1
         else:
             if not self.state.bypass_tower2_active:
                 return False
-            inverters = (self.config.inverter3, self.config.inverter4)
-            input_power_entity = self.config.input_power_entity_tower2
+            if self.config.inverter3.is_xt500:
+                inverters = (self.config.inverter3,)
+                input_power_entity = self.config.xt500_pv_input_power_entity
+            else:
+                inverters = (self.config.inverter3, self.config.inverter4)
+                input_power_entity = self.config.input_power_entity_tower2
 
         if not input_power_entity:
             return False
@@ -834,10 +1351,15 @@ class BK215HybridController:
             self.start_bypass_tower1_value,
         )
         if self.config.tower2_enabled:
+            tower2_soc = (
+                self._get_float(self.config.xt500_soc_entity)
+                if self.config.tower2_storage_type == "xt500"
+                else self._get_float(self.config.avg_battery_soc_2)
+            )
             self.state.bypass_tower2_active = self._update_tower_bypass_state(
                 self.state.bypass_tower2_enabled,
                 self.state.bypass_tower2_active,
-                self._get_float(self.config.avg_battery_soc_2),
+                tower2_soc,
                 self.start_bypass_tower2_value,
             )
         else:
@@ -855,8 +1377,9 @@ class BK215HybridController:
 
     async def _async_apply_bypass_to_inverters(
         self,
-        inverters: tuple[InverterConfig, InverterConfig],
+        inverters: tuple[InverterConfig, ...],
         input_power_entity: str,
+        max_power: float | None = None,
     ) -> None:
         """Split tower input power across its active inverters for bypass."""
         active_inverters = [
@@ -874,9 +1397,13 @@ class BK215HybridController:
             self._inverter_output_setpoint_power(inverter)
             for inverter in active_inverters
         )
-        target_power = max(
-            0.0,
-            self._get_float(input_power_entity, default=total_rated_power),
+        target_power = min(
+            max(
+                0.0,
+                self._get_float(input_power_entity, default=total_rated_power),
+            ),
+            total_rated_power,
+            max_power if max_power is not None else total_rated_power,
         )
         new_tower_target = 0.0
         for inverter in active_inverters:
@@ -890,6 +1417,8 @@ class BK215HybridController:
                 inverter_target,
                 deye_threshold=DEYE_BOOST_HYSTERESIS,
             )
+        if self._stopped or self._cycle_cancelled:
+            return
         self.state.last_target = max(
             0.0,
             self.state.last_target - previous_tower_target + new_tower_target,
@@ -940,13 +1469,14 @@ class BK215HybridController:
     async def _async_start_inverters_if_needed(self) -> bool:
         """Start inverters when SOC is above the configured start limit."""
         started_any = False
+        self._update_bk_active_latches()
 
         # Tower 1 — independent start check
         avg_soc = self._get_float(self.config.avg_battery_soc)
         limit_a = self._get_float(self.config.discharge_limit_a)
         limit_b = self._get_float(self.config.discharge_limit_b)
         if not self._ev3600_charging(1) and (
-            avg_soc >= self.charge_limit_start_value
+            getattr(self.config, "tower1_active_latch", False)
             and avg_soc > max(limit_a, limit_b) + self.config.buffer_soc
         ):
             started_any |= await self._async_start_single_inverter(
@@ -963,7 +1493,8 @@ class BK215HybridController:
             limit_a2 = self._get_float(self.config.discharge_limit_a_2)
             limit_b2 = self._get_float(self.config.discharge_limit_b_2)
             if not self._ev3600_charging(2) and (
-                avg_soc_2 >= self.config.charge_limit_start_2
+                self.config.tower2_storage_type != "xt500"
+                and getattr(self.config, "tower2_active_latch", False)
                 and avg_soc_2 > max(limit_a2, limit_b2) + self.config.buffer_soc
             ):
                 if self.config.inverter3.exists:
@@ -977,9 +1508,67 @@ class BK215HybridController:
 
         return started_any
 
+    def _update_bk_active_latches(self) -> None:
+        """Persist BK feed-in eligibility until each tower reaches its cutoff."""
+        tower1_inputs = (
+            self.config.avg_battery_soc,
+            self.config.discharge_limit_a,
+            self.config.discharge_limit_b,
+        )
+        if all(
+            math.isfinite(self._get_float(entity, math.nan)) for entity in tower1_inputs
+        ):
+            soc = self._get_float(self.config.avg_battery_soc)
+            discharge_limit = max(
+                self._get_float(self.config.discharge_limit_a),
+                self._get_float(self.config.discharge_limit_b),
+            )
+            if soc <= discharge_limit + self.config.buffer_soc:
+                self._set_tower_active_latch(1, False)
+            elif soc >= self.charge_limit_start_value:
+                self._set_tower_active_latch(1, True)
+
+        if (
+            not self.config.tower2_enabled
+            or self.config.tower2_storage_type == "xt500"
+            or 2 in self._unavailable_towers
+        ):
+            return
+        tower2_inputs = (
+            self.config.avg_battery_soc_2,
+            self.config.discharge_limit_a_2,
+            self.config.discharge_limit_b_2,
+        )
+        if not all(
+            math.isfinite(self._get_float(entity, math.nan)) for entity in tower2_inputs
+        ):
+            return
+        soc_2 = self._get_float(self.config.avg_battery_soc_2)
+        discharge_limit_2 = max(
+            self._get_float(self.config.discharge_limit_a_2),
+            self._get_float(self.config.discharge_limit_b_2),
+        )
+        if soc_2 <= discharge_limit_2 + self.config.buffer_soc:
+            self._set_tower_active_latch(2, False)
+        elif soc_2 >= self.config.charge_limit_start_2:
+            self._set_tower_active_latch(2, True)
+
+    def _set_tower_active_latch(self, tower: int, active: bool) -> None:
+        """Update and persist one BK tower's feed-in eligibility."""
+        key = f"tower{tower}_active_latch"
+        if getattr(self.config, key, False) == active:
+            return
+        setattr(self.config, key, active)
+        if persist_option := getattr(self, "_persist_option", None):
+            persist_option(key, active)
+
     async def _async_start_single_inverter(self, inverter: InverterConfig) -> bool:
         """Start one inverter if needed."""
+        if self._control_cycle_cancelled():
+            return False
         if not inverter.exists or not inverter.switch_entity:
+            return False
+        if self._inverter_tower_unavailable(inverter):
             return False
         if self._is_manual(inverter):
             return False
@@ -994,6 +1583,14 @@ class BK215HybridController:
             {"entity_id": inverter.switch_entity},
             blocking=True,
         )
+        if self._control_cycle_cancelled():
+            await self.hass.services.async_call(
+                "switch",
+                "turn_off",
+                {"entity_id": inverter.switch_entity},
+                blocking=True,
+            )
+            return False
         self._set_helper_state_for(inverter, True)
         return True
 
@@ -1044,7 +1641,9 @@ class BK215HybridController:
         avg_soc = self._get_float(self.config.avg_battery_soc)
         limit_a = self._get_float(self.config.discharge_limit_a)
         limit_b = self._get_float(self.config.discharge_limit_b)
-        soc1_low = avg_soc <= (max(limit_a, limit_b) + self.config.buffer_soc)
+        soc1_low = 1 in self._unavailable_towers or avg_soc <= (
+            max(limit_a, limit_b) + self.config.buffer_soc
+        )
 
         # Tower 2 SOC check
         soc2_low = False
@@ -1052,7 +1651,9 @@ class BK215HybridController:
             avg_soc_2 = self._get_float(self.config.avg_battery_soc_2)
             la2 = self._get_float(self.config.discharge_limit_a_2)
             lb2 = self._get_float(self.config.discharge_limit_b_2)
-            soc2_low = avg_soc_2 <= (max(la2, lb2) + self.config.buffer_soc)
+            soc2_low = 2 in self._unavailable_towers or avg_soc_2 <= (
+                max(la2, lb2) + self.config.buffer_soc
+            )
 
         if soc1_low and soc2_low:
             return "soc_low"
@@ -1191,6 +1792,41 @@ class BK215HybridController:
         )
         return tower1_state, tower2_state
 
+    def _calculate_xt500_system_state(self) -> str:
+        """Calculate the XT500 status from its SOC and tower settings."""
+        if (
+            not self.config.tower2_enabled
+            or self.config.tower2_storage_type != "xt500"
+            or not self.state.automatic_enabled
+        ):
+            return "inactive"
+
+        if 2 in self._unavailable_towers:
+            return "failure"
+        if self.state.xt500_charge_mode_enabled:
+            return "charge"
+        soc = self._get_float(self.config.xt500_soc_entity)
+        discharge_limit = self._get_float(self.config.xt500_discharge_limit_entity)
+        stop_soc = discharge_limit + self.config.buffer_soc
+        if soc <= stop_soc:
+            self._set_xt500_active_latch(False)
+            return "soc_low"
+        if soc >= self.charge_limit_start_2_value:
+            self._set_xt500_active_latch(True)
+        if self.state.bypass_tower2_active:
+            return "bypass"
+        if getattr(self.config, "xt500_active_latch", False):
+            return "active"
+        return "standby"
+
+    def _set_xt500_active_latch(self, active: bool) -> None:
+        """Persist whether the XT500 has crossed its feed-in start threshold."""
+        if getattr(self.config, "xt500_active_latch", False) == active:
+            return
+        self.config.xt500_active_latch = active
+        if persist_option := getattr(self, "_persist_option", None):
+            persist_option("xt500_active_latch", active)
+
     @staticmethod
     def _format_tower_state(
         state: str, first_inverter_on: bool, first_number: int
@@ -1262,10 +1898,18 @@ class BK215HybridController:
         self.state.integral = 0.0
         self.state.last_error = 0.0
         self.state.last_target = 0.0
+        self.state.last_grid_power = 0.0
 
+        failure: HomeAssistantError | None = None
         for inverter, only_if_running in self._get_shutdown_targets(system_state):
             if not only_if_running or self._helper_state_for(inverter):
-                await self._async_shutdown_inverter(inverter)
+                try:
+                    await self._async_shutdown_inverter(inverter)
+                except HomeAssistantError as err:
+                    failure = failure or err
+
+        if failure is not None:
+            raise failure
 
         self.state.boost_enabled = False
 
@@ -1282,14 +1926,25 @@ class BK215HybridController:
 
     async def _async_shutdown_inverter(self, inverter: InverterConfig) -> None:
         """Reset one inverter and switch it off."""
-        await self._async_set_inverter_output(inverter, 0.0)
+        failure: HomeAssistantError | None = None
+        try:
+            await self._async_set_inverter_output(inverter, 0.0)
+        except HomeAssistantError as err:
+            _LOGGER.exception("Unable to reset %s", inverter.control_entity)
+            failure = err
         if inverter.switch_entity and self._is_on(inverter.switch_entity):
-            await self.hass.services.async_call(
-                "switch",
-                "turn_off",
-                {"entity_id": inverter.switch_entity},
-                blocking=True,
-            )
+            try:
+                await self.hass.services.async_call(
+                    "switch",
+                    "turn_off",
+                    {"entity_id": inverter.switch_entity},
+                    blocking=True,
+                )
+            except HomeAssistantError as err:
+                _LOGGER.exception("Unable to turn off %s", inverter.switch_entity)
+                failure = failure or err
+        if failure is not None:
+            raise failure
         self._set_helper_state_for(inverter, False)
 
     def _update_deadband_state(self) -> None:
@@ -1340,12 +1995,18 @@ class BK215HybridController:
         p_sum = (
             (self.config.inverter1.rated_power if inv1_on else 0.0)
             + (self.config.inverter2.rated_power if inv2_on else 0.0)
-            + (self.config.inverter3.rated_power if inv3_on else 0.0)
+            + (self._inverter_power_limit(self.config.inverter3) if inv3_on else 0.0)
             + (self.config.inverter4.rated_power if inv4_on else 0.0)
         )
         p_max_pow_inv = self.max_power_inverter_value
         boost_power = min(p_sum, p_max_pow_inv)
         if boost_power <= 0:
+            if (
+                inv3_on
+                and self.config.inverter3.is_xt500
+                and not self._is_manual(self.config.inverter3)
+            ):
+                await self._async_set_inverter_output(self.config.inverter3, 0.0)
             return  # No active inverters — nothing to boost
 
         p1, p2, p3, p4 = self._split_target(
@@ -1368,6 +2029,8 @@ class BK215HybridController:
                 self.config.inverter4, p4, deye_threshold=DEYE_BOOST_HYSTERESIS
             )
 
+        if self._stopped or self._cycle_cancelled:
+            return
         self.state.integral = 0.0
         self.state.last_error = 0.0
         self.state.deadband_filtered_error = 0.0
@@ -1394,14 +2057,20 @@ class BK215HybridController:
         p_sum = (
             (self.config.inverter1.rated_power if inv1_on else 0.0)
             + (self.config.inverter2.rated_power if inv2_on else 0.0)
-            + (self.config.inverter3.rated_power if inv3_on else 0.0)
+            + (self._inverter_power_limit(self.config.inverter3) if inv3_on else 0.0)
             + (self.config.inverter4.rated_power if inv4_on else 0.0)
         )
         p_max_pow_inv = self.max_power_inverter_value
         p_max_pow = min(p_sum, p_max_pow_inv)
         if p_max_pow <= 0:
+            if (
+                inv3_on
+                and self.config.inverter3.is_xt500
+                and not self._is_manual(self.config.inverter3)
+            ):
+                await self._async_set_inverter_output(self.config.inverter3, 0.0)
             return  # No active inverters — do not update state
-        p_min_pow = self._calculate_min_power()
+        p_min_pow = min(self._calculate_min_power(), p_max_pow)
 
         inv1_current = self._current_inverter_power(self.config.inverter1, inv1_on)
         inv2_current = self._current_inverter_power(self.config.inverter2, inv2_on)
@@ -1485,6 +2154,8 @@ class BK215HybridController:
                 self.config.inverter4, p4, deye_threshold=DEYE_PID_HYSTERESIS
             )
 
+        if self._stopped or self._cycle_cancelled:
+            return
         val_inv1 = self._target_control_value(self.config.inverter1, p1, inv1_on)
         val_inv2 = self._target_control_value(self.config.inverter2, p2, inv2_on)
         val_inv3 = self._target_control_value(self.config.inverter3, p3, inv3_on)
@@ -1535,13 +2206,32 @@ class BK215HybridController:
             return 0.0
         if inverter.is_deye:
             return (
-                self._get_float(inverter.control_entity) / 100.0 * inverter.rated_power
+                self._get_float(inverter.control_entity)
+                / 100.0
+                * inverter.rated_power
+                / (1 - self.config.deye_correction_factor / 100.0)
             )
         if inverter.power_sensor_entity:
             return self._get_float(
                 inverter.power_sensor_entity, self._get_float(inverter.control_entity)
             )
         return self._get_float(inverter.control_entity)
+
+    def _inverter_power_limit(self, inverter: InverterConfig) -> float:
+        """Return the maximum controllable output of an inverter."""
+        if inverter.is_xt500:
+            return min(
+                int(inverter.rated_power),
+                max(
+                    0,
+                    int(
+                        self._get_float(
+                            self.config.xt500_max_inverter_power_setpoint_entity
+                        )
+                    ),
+                ),
+            )
+        return inverter.rated_power
 
     def _split_target(
         self,
@@ -1560,6 +2250,35 @@ class BK215HybridController:
         )
         if total <= 0.0:
             return 0.0, 0.0, 0.0, 0.0
+        if inv3_on and self.config.inverter3.is_xt500:
+            xt500_limit = self._inverter_power_limit(self.config.inverter3)
+            xt500_share = target_power * self.config.inverter3.rated_power / total
+            if xt500_share > xt500_limit:
+                other_total = total - self.config.inverter3.rated_power
+                if other_total <= 0:
+                    return 0.0, 0.0, xt500_limit, 0.0
+                other_target = min(target_power - xt500_limit, other_total)
+                return (
+                    round(
+                        other_target * self.config.inverter1.rated_power / other_total,
+                        1,
+                    )
+                    if inv1_on
+                    else 0.0,
+                    round(
+                        other_target * self.config.inverter2.rated_power / other_total,
+                        1,
+                    )
+                    if inv2_on
+                    else 0.0,
+                    xt500_limit,
+                    round(
+                        other_target * self.config.inverter4.rated_power / other_total,
+                        1,
+                    )
+                    if inv4_on
+                    else 0.0,
+                )
         p1 = (
             round(target_power * self.config.inverter1.rated_power / total, 1)
             if inv1_on
@@ -1590,14 +2309,25 @@ class BK215HybridController:
         deye_threshold: float = DEYE_BOOST_HYSTERESIS,
     ) -> None:
         """Write one inverter control value."""
+        if self._control_cycle_cancelled():
+            return
         if not inverter.exists or not inverter.control_entity:
+            return
+        if self._inverter_tower_unavailable(inverter):
+            return
+        if inverter.is_xt500 and self.state.system_state_xt500 == "charge":
             return
 
         value = self._target_control_value(
             inverter, target_power, self._helper_state_for(inverter)
         )
         current = self._get_float(inverter.control_entity)
-        threshold = deye_threshold if inverter.is_deye else APSYSTEMS_HYSTERESIS
+        if inverter.is_deye:
+            threshold = deye_threshold
+        elif inverter.is_xt500:
+            threshold = XT500_HYSTERESIS
+        else:
+            threshold = APSYSTEMS_HYSTERESIS
         if math.fabs(value - current) <= threshold:
             return
 
@@ -1607,17 +2337,38 @@ class BK215HybridController:
             {"entity_id": inverter.control_entity, "value": value},
             blocking=True,
         )
+        if self._control_cycle_cancelled():
+            safe_value = MIN_APSYSTEMS_POWER_SINGLE if inverter.is_apsystems else 0
+            if value != safe_value:
+                await self.hass.services.async_call(
+                    "number",
+                    "set_value",
+                    {"entity_id": inverter.control_entity, "value": safe_value},
+                    blocking=True,
+                )
 
     def _target_control_value(
         self, inverter: InverterConfig, target_power: float, is_on: bool
     ) -> float:
         """Translate target power to the inverter control value."""
+        if inverter.is_xt500:
+            if not inverter.exists or not is_on:
+                return 0.0
+            return min(max(0, int(target_power)), self._inverter_power_limit(inverter))
         if not inverter.exists or not is_on:
             return 0.0 if inverter.is_deye else MIN_APSYSTEMS_POWER_SINGLE
         if inverter.is_deye:
             if inverter.rated_power <= 0:
                 return 0.0
-            return min(round(target_power / inverter.rated_power * 100, 1), 100.0)
+            return min(
+                round(
+                    target_power
+                    / inverter.rated_power
+                    * (100 - self.config.deye_correction_factor),
+                    1,
+                ),
+                100.0,
+            )
         if inverter.rated_power >= MIN_APSYSTEMS_POWER_SINGLE:
             return max(
                 min(int(target_power), int(inverter.rated_power)),
@@ -1635,6 +2386,8 @@ class BK215HybridController:
         """Return whether an inverter has just been ramped from idle to active."""
         if not inverter.exists or not is_on:
             return False
+        if inverter.is_xt500:
+            return previous_value <= 0 < new_value
         if inverter.is_deye:
             return previous_value == 0 and new_value != 0
         return previous_value <= MIN_APSYSTEMS_POWER_SINGLE < new_value
@@ -1648,7 +2401,7 @@ class BK215HybridController:
             return default
         try:
             return float(state.state)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             return default
 
     def _is_on(self, entity_id: str | None) -> bool:
