@@ -1,7 +1,5 @@
 """Set up the BK215 hybrid controller integration."""
 
-from __future__ import annotations
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
@@ -19,6 +17,9 @@ async def async_setup_entry(
     controller = BK215HybridController(
         hass,
         ControllerConfig.from_dict({**dict(entry.data), **dict(entry.options)}),
+        lambda key, value: hass.config_entries.async_update_entry(
+            entry, options={**dict(entry.options), key: value}
+        ),
     )
     entry.runtime_data = controller
     await controller.async_start()
