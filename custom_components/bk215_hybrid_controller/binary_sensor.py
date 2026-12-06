@@ -1,7 +1,5 @@
 """Binary sensor platform for the BK215 hybrid controller integration."""
 
-from __future__ import annotations
-
 from collections.abc import Callable
 from dataclasses import dataclass
 
