@@ -68,14 +68,33 @@
       },
       "tower2": {
         "data": {
+          "tower2_storage_type": "Speichertyp"
+        },
+        "description": "Wähle den Speichertyp für Turm 2.",
+        "title": "Turm 2 (optional)"
+      },
+      "tower2_bk215": {
+        "data": {
           "avg_battery_soc_2": "Entität Speicherlevel Turm 2 (optional)",
           "discharge_limit_a_2": "Entität BK Entladegrenze Turm 2 (optional)",
           "discharge_limit_b_2": "Entität HW-Entladegrenze Turm 2 z.B. Kopf HW-Entladegrenze (optional)",
           "input_power_entity_tower2": "Eingangsleistung Turm 2",
           "ev3600_tower2": "EV3600 Turm 2"
         },
-        "description": "Lasse alle Felder leer, wenn kein zweiter Turm verwendet wird.",
-        "title": "Turm 2 (optional)"
+        "title": "BK215 (Turm 2)"
+      },
+      "tower2_xt500": {
+        "data": {
+          "xt500_soc_entity": "Speicherlevel XT500",
+          "xt500_discharge_limit_entity": "Entität XT500 Entladegrenze",
+          "xt500_pv_input_power_entity": "Entität XT500 PV-Eingangsleistung",
+          "xt500_system_power_load_entity": "Entität Systemleistung XT500 Lastanschluss",
+          "xt500_system_power_grid_entity": "Entität Systemleistung XT500 Netzanschluss",
+          "xt500_grid_power_setpoint_entity": "Entität XT500 Sollwert Leistung Netzanschluss",
+          "xt500_max_inverter_power_setpoint_entity": "Entität XT500 Sollwert max. Wechselrichterleistung",
+          "xt500_rated_power": "Nennleistung Wechselrichter XT500"
+        },
+        "title": "XT500 (Turm 2)"
       },
       "ev3600_tower2": {
         "data": {
@@ -169,14 +188,32 @@
       },
       "tower2": {
         "data": {
+          "tower2_storage_type": "Speichertyp"
+        },
+        "title": "Turm 2"
+      },
+      "tower2_bk215": {
+        "data": {
           "avg_battery_soc_2": "Speicherlevel Turm 2 (optional)",
           "discharge_limit_a_2": "Entität BK Entladegrenze Turm 2 (optional)",
           "discharge_limit_b_2": "Entität HW-Entladegrenze Turm 2 (optional)",
           "input_power_entity_tower2": "Eingangsleistung Turm 2",
           "ev3600_tower2": "EV3600 Turm 2"
         },
-        "description": "Lasse alle Felder leer, wenn du keinen zweiten Turm hast.",
-        "title": "Turm 2 (optional)"
+        "title": "BK215 (Turm 2)"
+      },
+      "tower2_xt500": {
+        "data": {
+          "xt500_soc_entity": "Speicherlevel XT500",
+          "xt500_discharge_limit_entity": "Entität XT500 Entladegrenze",
+          "xt500_pv_input_power_entity": "Entität XT500 PV-Eingangsleistung",
+          "xt500_system_power_load_entity": "Entität Systemleistung XT500 Lastanschluss",
+          "xt500_system_power_grid_entity": "Entität Systemleistung XT500 Netzanschluss",
+          "xt500_grid_power_setpoint_entity": "Entität XT500 Sollwert Leistung Netzanschluss",
+          "xt500_max_inverter_power_setpoint_entity": "Entität XT500 Sollwert max. Wechselrichterleistung",
+          "xt500_rated_power": "Nennleistung Wechselrichter XT500"
+        },
+        "title": "XT500 (Turm 2)"
       },
       "ev3600_tower2": {
         "data": {
@@ -260,6 +297,12 @@
       "start_bypass_tower2": {
         "name": "Start Bypass Turm 2"
       },
+      "max_power_bypass_tower1": {
+        "name": "Max WR-Leistung Bypass Turm 1"
+      },
+      "max_power_bypass_tower2": {
+        "name": "Max WR-Leistung Bypass Turm 2"
+      },
       "charge_limit_start": {
         "name": "Startwert Einspeisung Turm 1"
       },
@@ -271,6 +314,12 @@
       },
       "offset": {
         "name": "Offset Leistungssensor"
+      },
+      "deye_correction_factor": {
+        "name": "Deye-Korrekturfaktor"
+      },
+      "xt500_charge_power": {
+        "name": "Ladeleistung XT500"
       },
       "deadband_min": {
         "name": "Deadband min"
@@ -321,6 +370,24 @@
           "both_manual_tower2": "Beide WR manuell"
         }
       },
+      "system_state_xt500": {
+        "name": "Systemstatus XT500",
+        "state": {
+          "inactive": "Inaktiv",
+          "bypass": "Bypass",
+          "soc_low": "Speicherstand niedrig",
+          "failure": "Fehler",
+          "active": "Aktiv",
+          "standby": "Bereitschaft",
+          "charge": "Laden"
+        }
+      },
+      "last_full_charge_tower1": {
+        "name": "Letzte Vollladung Turm 1"
+      },
+      "last_full_charge_tower2": {
+        "name": "Letzte Vollladung Turm 2"
+      },
       "deadband_state": {
         "name": "Deadband-Status",
         "state": {
@@ -350,6 +417,9 @@
       "inverter3_output": {
         "name": "WR 3 Ausgabewert"
       },
+      "xt500_output": {
+        "name": "XT500 WR-Ausgabewert"
+      },
       "inverter4_output": {
         "name": "WR 4 Ausgabewert"
       },
@@ -366,6 +436,9 @@
       },
       "bypass_tower2": {
         "name": "Bypass Turm 2"
+      },
+      "xt500_charge_mode": {
+        "name": "Lademodus XT500"
       },
       "automatic": {
         "name": "Automatik"
@@ -404,6 +477,13 @@
       "options": {
         "yes": "Ja",
         "no": "Nein"
+      }
+    },
+    "tower2_storage_type": {
+      "options": {
+        "none": "Keiner",
+        "bk215": "BK215",
+        "xt500": "XT500"
       }
     }
   }
