@@ -1,11 +1,9 @@
 """Config flow for the BK215 hybrid controller integration."""
 
-from __future__ import annotations
-
 import logging
 from typing import Any
 
-import voluptuous as vol
+import probatio
 
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
@@ -49,6 +47,7 @@ from .const import (
     DEFAULT_MIN_POWER_INVERTER_LIMIT,
     DEFAULT_NAME,
     DOMAIN,
+    XT500_RATED_POWER,
 )
 from .models import InverterConfig
 
@@ -71,6 +70,14 @@ EV3600_SELECTOR = SelectSelector(
         options=["no", "yes"],
         mode=SelectSelectorMode.DROPDOWN,
         translation_key="yes_no",
+    )
+)
+
+TOWER2_STORAGE_TYPE_SELECTOR = SelectSelector(
+    SelectSelectorConfig(
+        options=["none", "bk215", "xt500"],
+        mode=SelectSelectorMode.DROPDOWN,
+        translation_key="tower2_storage_type",
     )
 )
 
@@ -138,40 +145,42 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._data["ev3600_charge_power_tower1"] = ""
             return await self.async_step_inverter1()
 
-        schema = vol.Schema(
+        schema = probatio.Schema(
             {
-                vol.Optional("name", default=DEFAULT_NAME): TextSelector(
+                probatio.Optional("name", default=DEFAULT_NAME): TextSelector(
                     TextSelectorConfig(type=TextSelectorType.TEXT)
                 ),
-                vol.Required("avg_battery_soc"): _entity("sensor"),
-                vol.Required("discharge_limit_a"): _entity("number"),
-                vol.Required("discharge_limit_b"): _entity("sensor"),
-                vol.Optional("input_power_entity_tower1"): _entity("sensor"),
-                vol.Required("ev3600_tower1", default="no"): EV3600_SELECTOR,
-                vol.Required("power_sensor_entity"): _entity("sensor"),
-                vol.Optional(
+                probatio.Required("avg_battery_soc"): _entity("sensor"),
+                probatio.Required("discharge_limit_a"): _entity("number"),
+                probatio.Required("discharge_limit_b"): _entity("sensor"),
+                probatio.Optional("input_power_entity_tower1"): _entity("sensor"),
+                probatio.Required("ev3600_tower1", default="no"): EV3600_SELECTOR,
+                probatio.Required("power_sensor_entity"): _entity("sensor"),
+                probatio.Optional(
                     "interval_seconds", default=DEFAULT_INTERVAL_SECONDS
                 ): NumberSelector(
                     NumberSelectorConfig(min=1, max=30, step=1, unit_of_measurement="s")
                 ),
-                vol.Optional(
+                probatio.Optional(
                     "deadband_min", default=DEFAULT_DEADBAND_MIN
                 ): NumberSelector(
                     NumberSelectorConfig(
                         min=-150, max=0, step=1, unit_of_measurement="W"
                     )
                 ),
-                vol.Optional(
+                probatio.Optional(
                     "deadband_max", default=DEFAULT_DEADBAND_MAX
                 ): NumberSelector(
                     NumberSelectorConfig(
                         min=0, max=100, step=1, unit_of_measurement="W"
                     )
                 ),
-                vol.Optional("buffer_soc", default=DEFAULT_BUFFER_SOC): NumberSelector(
+                probatio.Optional(
+                    "buffer_soc", default=DEFAULT_BUFFER_SOC
+                ): NumberSelector(
                     NumberSelectorConfig(min=0, max=10, step=1, unit_of_measurement="%")
                 ),
-                vol.Optional(
+                probatio.Optional(
                     "max_power_inverter_limit",
                     default=DEFAULT_MAX_POWER_INVERTER_LIMIT,
                 ): NumberSelector(
@@ -182,7 +191,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         unit_of_measurement="W",
                     )
                 ),
-                vol.Optional(
+                probatio.Optional(
                     "min_power_inverter_limit",
                     default=DEFAULT_MIN_POWER_INVERTER_LIMIT,
                 ): NumberSelector(
@@ -193,10 +202,12 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         unit_of_measurement="W",
                     )
                 ),
-                vol.Optional("hold_time", default=DEFAULT_HOLD_TIME): NumberSelector(
+                probatio.Optional(
+                    "hold_time", default=DEFAULT_HOLD_TIME
+                ): NumberSelector(
                     NumberSelectorConfig(min=5, max=60, step=1, unit_of_measurement="s")
                 ),
-                vol.Optional(
+                probatio.Optional(
                     "bypass_hysteresis", default=DEFAULT_BYPASS_HYSTERESIS
                 ): NumberSelector(
                     NumberSelectorConfig(
@@ -218,10 +229,10 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._data.update(user_input)
             return await self.async_step_inverter1()
 
-        schema = vol.Schema(
+        schema = probatio.Schema(
             {
-                vol.Required("ev3600_charge_mode_tower1"): _entity("switch"),
-                vol.Required("ev3600_charge_power_tower1"): _entity("sensor"),
+                probatio.Required("ev3600_charge_mode_tower1"): _entity("switch"),
+                probatio.Required("ev3600_charge_power_tower1"): _entity("sensor"),
             }
         )
         return self.async_show_form(step_id="ev3600_tower1", data_schema=schema)
@@ -234,17 +245,19 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._data["inverter1"] = user_input
             return await self.async_step_inverter2()
 
-        schema = vol.Schema(
+        schema = probatio.Schema(
             {
-                vol.Required("inverter_type", default="Deye"): INVERTER_TYPE_SELECTOR,
-                vol.Required("control_entity"): _entity("number"),
-                vol.Required("rated_power"): NumberSelector(
+                probatio.Required(
+                    "inverter_type", default="Deye"
+                ): INVERTER_TYPE_SELECTOR,
+                probatio.Required("control_entity"): _entity("number"),
+                probatio.Required("rated_power"): NumberSelector(
                     NumberSelectorConfig(
                         min=300, max=2500, step=100, unit_of_measurement="W"
                     )
                 ),
-                vol.Required("switch_entity"): _entity("switch"),
-                vol.Optional("power_sensor_entity"): _entity("sensor"),
+                probatio.Required("switch_entity"): _entity("switch"),
+                probatio.Optional("power_sensor_entity"): _entity("sensor"),
             }
         )
         return self.async_show_form(step_id="inverter1", data_schema=schema)
@@ -261,17 +274,19 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             }
             return await self.async_step_tower2()
 
-        schema = vol.Schema(
+        schema = probatio.Schema(
             {
-                vol.Optional("inverter_type", default="Deye"): INVERTER_TYPE_SELECTOR,
-                vol.Optional("control_entity"): _entity("number"),
-                vol.Optional("rated_power", default=0): NumberSelector(
+                probatio.Optional(
+                    "inverter_type", default="Deye"
+                ): INVERTER_TYPE_SELECTOR,
+                probatio.Optional("control_entity"): _entity("number"),
+                probatio.Optional("rated_power", default=0): NumberSelector(
                     NumberSelectorConfig(
                         min=0, max=2500, step=100, unit_of_measurement="W"
                     )
                 ),
-                vol.Optional("switch_entity"): _entity("switch"),
-                vol.Optional("power_sensor_entity"): _entity("sensor"),
+                probatio.Optional("switch_entity"): _entity("switch"),
+                probatio.Optional("power_sensor_entity"): _entity("sensor"),
             }
         )
         return self.async_show_form(step_id="inverter2", data_schema=schema)
@@ -279,47 +294,111 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_tower2(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Collect optional second tower settings."""
-        schema = vol.Schema(
+        """Manage second tower options."""
+        if user_input is not None:
+            storage_type = user_input["tower2_storage_type"]
+            self._data["tower2_storage_type"] = storage_type
+            if storage_type == "none":
+                self._data.update(
+                    {
+                        "tower2_enabled": False,
+                        "avg_battery_soc_2": "",
+                        "discharge_limit_a_2": "",
+                        "discharge_limit_b_2": "",
+                        "input_power_entity_tower2": "",
+                        "ev3600_tower2": "no",
+                        "ev3600_charge_mode_tower2": "",
+                        "ev3600_charge_power_tower2": "",
+                        "inverter3": InverterConfig.from_dict({}).as_dict(),
+                        "inverter4": InverterConfig.from_dict({}).as_dict(),
+                    }
+                )
+                return await self.async_step_pid()
+            if storage_type == "xt500":
+                return await self.async_step_tower2_xt500()
+            return await self.async_step_tower2_bk215()
+
+        schema = probatio.Schema(
             {
-                vol.Optional("avg_battery_soc_2"): _entity("sensor"),
-                vol.Optional("discharge_limit_a_2"): _entity("number"),
-                vol.Optional("discharge_limit_b_2"): _entity("sensor"),
-                vol.Optional("input_power_entity_tower2"): _entity("sensor"),
-                vol.Required("ev3600_tower2", default="no"): EV3600_SELECTOR,
+                probatio.Required(
+                    "tower2_storage_type", default="none"
+                ): TOWER2_STORAGE_TYPE_SELECTOR,
+            }
+        )
+        return self.async_show_form(step_id="tower2", data_schema=schema)
+
+    async def async_step_tower2_bk215(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Collect optional BK215 second tower settings."""
+        schema = probatio.Schema(
+            {
+                probatio.Required("avg_battery_soc_2"): _entity("sensor"),
+                probatio.Required("discharge_limit_a_2"): _entity("number"),
+                probatio.Required("discharge_limit_b_2"): _entity("sensor"),
+                probatio.Optional("input_power_entity_tower2"): _entity("sensor"),
+                probatio.Required("ev3600_tower2", default="no"): EV3600_SELECTOR,
             }
         )
 
         if user_input is not None:
-            filled = [
-                k
-                for k in (
-                    "avg_battery_soc_2",
-                    "discharge_limit_a_2",
-                    "discharge_limit_b_2",
-                )
-                if user_input.get(k)
-            ]
-            if len(filled) == 0:
-                self._data["input_power_entity_tower2"] = ""
-                self._data["ev3600_charge_mode_tower2"] = ""
-                self._data["ev3600_charge_power_tower2"] = ""
-                return await self.async_step_pid()
-            if len(filled) == 3:
-                self._data.update(user_input)
-                self._data["tower2_enabled"] = True
-                if user_input.get("ev3600_tower2") == "yes":
-                    return await self.async_step_ev3600_tower2()
-                self._data["ev3600_charge_mode_tower2"] = ""
-                self._data["ev3600_charge_power_tower2"] = ""
-                return await self.async_step_inverter3()
-            return self.async_show_form(
-                step_id="tower2",
-                data_schema=schema,
-                errors={"base": "tower2_incomplete"},
-            )
+            self._data.update(user_input)
+            self._data["tower2_storage_type"] = "bk215"
+            self._data["tower2_enabled"] = True
+            if user_input.get("ev3600_tower2") == "yes":
+                return await self.async_step_ev3600_tower2()
+            self._data["ev3600_charge_mode_tower2"] = ""
+            self._data["ev3600_charge_power_tower2"] = ""
+            return await self.async_step_inverter3()
 
-        return self.async_show_form(step_id="tower2", data_schema=schema)
+        return self.async_show_form(step_id="tower2_bk215", data_schema=schema)
+
+    async def async_step_tower2_xt500(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Collect XT500 second tower settings."""
+        if user_input is not None:
+            self._data.update(user_input)
+            self._data.update(
+                {
+                    "tower2_enabled": True,
+                    "tower2_storage_type": "xt500",
+                    "avg_battery_soc_2": user_input["xt500_soc_entity"],
+                    "discharge_limit_a_2": user_input["xt500_discharge_limit_entity"],
+                    "discharge_limit_b_2": user_input["xt500_discharge_limit_entity"],
+                    "input_power_entity_tower2": user_input[
+                        "xt500_pv_input_power_entity"
+                    ],
+                    "ev3600_tower2": "no",
+                    "ev3600_charge_mode_tower2": "",
+                    "ev3600_charge_power_tower2": "",
+                }
+            )
+            return await self.async_step_pid()
+
+        schema = probatio.Schema(
+            {
+                probatio.Required("xt500_soc_entity"): _entity("sensor"),
+                probatio.Required("xt500_discharge_limit_entity"): _entity("number"),
+                probatio.Required("xt500_pv_input_power_entity"): _entity("sensor"),
+                probatio.Required("xt500_system_power_load_entity"): _entity("sensor"),
+                probatio.Required("xt500_system_power_grid_entity"): _entity("sensor"),
+                probatio.Required("xt500_grid_power_setpoint_entity"): _entity(
+                    "number"
+                ),
+                probatio.Required("xt500_max_inverter_power_setpoint_entity"): _entity(
+                    "number"
+                ),
+                probatio.Required(
+                    "xt500_rated_power", default=XT500_RATED_POWER
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=100, max=2400, step=100, unit_of_measurement="W"
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(step_id="tower2_xt500", data_schema=schema)
 
     async def async_step_ev3600_tower2(
         self, user_input: dict[str, Any] | None = None
@@ -329,10 +408,10 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._data.update(user_input)
             return await self.async_step_inverter3()
 
-        schema = vol.Schema(
+        schema = probatio.Schema(
             {
-                vol.Required("ev3600_charge_mode_tower2"): _entity("switch"),
-                vol.Required("ev3600_charge_power_tower2"): _entity("sensor"),
+                probatio.Required("ev3600_charge_mode_tower2"): _entity("switch"),
+                probatio.Required("ev3600_charge_power_tower2"): _entity("sensor"),
             }
         )
         return self.async_show_form(step_id="ev3600_tower2", data_schema=schema)
@@ -345,17 +424,19 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._data["inverter3"] = user_input
             return await self.async_step_inverter4()
 
-        schema = vol.Schema(
+        schema = probatio.Schema(
             {
-                vol.Required("inverter_type", default="Deye"): INVERTER_TYPE_SELECTOR,
-                vol.Required("control_entity"): _entity("number"),
-                vol.Required("rated_power"): NumberSelector(
+                probatio.Required(
+                    "inverter_type", default="Deye"
+                ): INVERTER_TYPE_SELECTOR,
+                probatio.Required("control_entity"): _entity("number"),
+                probatio.Required("rated_power"): NumberSelector(
                     NumberSelectorConfig(
                         min=300, max=2500, step=100, unit_of_measurement="W"
                     )
                 ),
-                vol.Required("switch_entity"): _entity("switch"),
-                vol.Optional("power_sensor_entity"): _entity("sensor"),
+                probatio.Required("switch_entity"): _entity("switch"),
+                probatio.Optional("power_sensor_entity"): _entity("sensor"),
             }
         )
         return self.async_show_form(step_id="inverter3", data_schema=schema)
@@ -372,17 +453,19 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             }
             return await self.async_step_pid()
 
-        schema = vol.Schema(
+        schema = probatio.Schema(
             {
-                vol.Optional("inverter_type", default="Deye"): INVERTER_TYPE_SELECTOR,
-                vol.Optional("control_entity"): _entity("number"),
-                vol.Optional("rated_power", default=0): NumberSelector(
+                probatio.Optional(
+                    "inverter_type", default="Deye"
+                ): INVERTER_TYPE_SELECTOR,
+                probatio.Optional("control_entity"): _entity("number"),
+                probatio.Optional("rated_power", default=0): NumberSelector(
                     NumberSelectorConfig(
                         min=0, max=2500, step=100, unit_of_measurement="W"
                     )
                 ),
-                vol.Optional("switch_entity"): _entity("switch"),
-                vol.Optional("power_sensor_entity"): _entity("sensor"),
+                probatio.Optional("switch_entity"): _entity("switch"),
+                probatio.Optional("power_sensor_entity"): _entity("sensor"),
             }
         )
         return self.async_show_form(step_id="inverter4", data_schema=schema)
@@ -450,6 +533,31 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     "avg_battery_soc_2": self._data.get("avg_battery_soc_2", ""),
                     "discharge_limit_a_2": self._data.get("discharge_limit_a_2", ""),
                     "discharge_limit_b_2": self._data.get("discharge_limit_b_2", ""),
+                    "tower2_storage_type": self._data.get(
+                        "tower2_storage_type", "bk215"
+                    ),
+                    "xt500_soc_entity": self._data.get("xt500_soc_entity", ""),
+                    "xt500_discharge_limit_entity": self._data.get(
+                        "xt500_discharge_limit_entity", ""
+                    ),
+                    "xt500_pv_input_power_entity": self._data.get(
+                        "xt500_pv_input_power_entity", ""
+                    ),
+                    "xt500_system_power_load_entity": self._data.get(
+                        "xt500_system_power_load_entity", ""
+                    ),
+                    "xt500_system_power_grid_entity": self._data.get(
+                        "xt500_system_power_grid_entity", ""
+                    ),
+                    "xt500_grid_power_setpoint_entity": self._data.get(
+                        "xt500_grid_power_setpoint_entity", ""
+                    ),
+                    "xt500_rated_power": float(
+                        self._data.get("xt500_rated_power", XT500_RATED_POWER)
+                    ),
+                    "xt500_max_inverter_power_setpoint_entity": self._data.get(
+                        "xt500_max_inverter_power_setpoint_entity", ""
+                    ),
                     "input_power_entity_tower2": self._data.get(
                         "input_power_entity_tower2", ""
                     )
@@ -472,48 +580,48 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 return self.async_create_entry(
                     title=self._data.get("name", DEFAULT_NAME), data=data
                 )
-            except (KeyError, TypeError, ValueError):
+            except KeyError, TypeError, ValueError:
                 _LOGGER.exception("Failed to create config entry from config flow data")
                 return self.async_show_form(
                     step_id="pid",
-                    data_schema=vol.Schema(
+                    data_schema=probatio.Schema(
                         {
-                            vol.Optional(
+                            probatio.Optional(
                                 "kp_min", default=self._data["kp_min"]
                             ): NumberSelector(
                                 NumberSelectorConfig(min=0.01, max=2.0, step=0.01)
                             ),
-                            vol.Optional(
+                            probatio.Optional(
                                 "kp_max", default=self._data["kp_max"]
                             ): NumberSelector(
                                 NumberSelectorConfig(min=0.05, max=3.0, step=0.01)
                             ),
-                            vol.Optional(
+                            probatio.Optional(
                                 "kp_error_scale", default=self._data["kp_error_scale"]
                             ): NumberSelector(
                                 NumberSelectorConfig(min=50, max=3000, step=10)
                             ),
-                            vol.Optional(
+                            probatio.Optional(
                                 "ki", default=self._data["ki"]
                             ): NumberSelector(
                                 NumberSelectorConfig(min=0.001, max=1.0, step=0.001)
                             ),
-                            vol.Optional(
+                            probatio.Optional(
                                 "kd", default=self._data["kd"]
                             ): NumberSelector(
                                 NumberSelectorConfig(min=0.0, max=2.0, step=0.01)
                             ),
-                            vol.Optional(
+                            probatio.Optional(
                                 "kd_error_scale", default=self._data["kd_error_scale"]
                             ): NumberSelector(
                                 NumberSelectorConfig(min=0, max=3000, step=10)
                             ),
-                            vol.Optional(
+                            probatio.Optional(
                                 "kd_dt_ref", default=self._data["kd_dt_ref"]
                             ): NumberSelector(
                                 NumberSelectorConfig(min=0.1, max=10.0, step=0.1)
                             ),
-                            vol.Optional(
+                            probatio.Optional(
                                 "kd_max", default=self._data["kd_max"]
                             ): NumberSelector(
                                 NumberSelectorConfig(min=0.0, max=100.0, step=0.01)
@@ -523,42 +631,42 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     errors={"base": "unknown"},
                 )
 
-        schema = vol.Schema(
+        schema = probatio.Schema(
             {
-                vol.Optional("kp_min", default=DEFAULT_KP_MIN): NumberSelector(
+                probatio.Optional("kp_min", default=DEFAULT_KP_MIN): NumberSelector(
                     NumberSelectorConfig(min=0.01, max=2.0, step=0.01)
                 ),
-                vol.Optional(
+                probatio.Optional(
                     "kp_max",
                     default=DEFAULT_KP_MAX_2T
                     if self._data.get("tower2_enabled")
                     else DEFAULT_KP_MAX,
                 ): NumberSelector(NumberSelectorConfig(min=0.05, max=3.0, step=0.01)),
-                vol.Optional(
+                probatio.Optional(
                     "kp_error_scale", default=DEFAULT_KP_ERROR_SCALE
                 ): NumberSelector(NumberSelectorConfig(min=50, max=3000, step=10)),
-                vol.Optional(
+                probatio.Optional(
                     "ki",
                     default=DEFAULT_KI_2T
                     if self._data.get("tower2_enabled")
                     else DEFAULT_KI,
                 ): NumberSelector(NumberSelectorConfig(min=0.001, max=1.0, step=0.001)),
-                vol.Optional(
+                probatio.Optional(
                     "kd",
                     default=DEFAULT_KD_2T
                     if self._data.get("tower2_enabled")
                     else DEFAULT_KD,
                 ): NumberSelector(NumberSelectorConfig(min=0.0, max=2.0, step=0.01)),
-                vol.Optional(
+                probatio.Optional(
                     "kd_error_scale", default=DEFAULT_KD_ERROR_SCALE
                 ): NumberSelector(NumberSelectorConfig(min=0, max=3000, step=10)),
-                vol.Optional(
+                probatio.Optional(
                     "kd_dt_ref",
                     default=DEFAULT_KD_DT_REF_2T
                     if self._data.get("tower2_enabled")
                     else DEFAULT_KD_DT_REF,
                 ): NumberSelector(NumberSelectorConfig(min=0.1, max=10.0, step=0.1)),
-                vol.Optional("kd_max", default=DEFAULT_KD_MAX): NumberSelector(
+                probatio.Optional("kd_max", default=DEFAULT_KD_MAX): NumberSelector(
                     NumberSelectorConfig(min=0.0, max=100.0, step=0.01)
                 ),
             }
@@ -571,7 +679,8 @@ class BK215HybridControllerOptionsFlow(config_entries.OptionsFlowWithReload):
 
     def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
         """Initialize options flow."""
-        self._options: dict[str, Any] = dict(config_entry.options)
+        self._entry = config_entry
+        self._options: dict[str, Any] = {}
         self._config: dict[str, Any] = {
             **dict(config_entry.data),
             **dict(config_entry.options),
@@ -583,44 +692,6 @@ class BK215HybridControllerOptionsFlow(config_entries.OptionsFlowWithReload):
         """Manage general options."""
         if user_input is not None:
             self._options.update(user_input)
-            max_power_limit = float(
-                user_input.get(
-                    "max_power_inverter_limit",
-                    self._config.get(
-                        "max_power_inverter_limit",
-                        DEFAULT_MAX_POWER_INVERTER_LIMIT,
-                    ),
-                )
-            )
-            current_max_power = float(
-                self._options.get(
-                    "max_power_inverter",
-                    self._config.get("max_power_inverter", DEFAULT_MAX_POWER_INVERTER),
-                )
-            )
-            self._options["max_power_inverter"] = min(
-                current_max_power,
-                max_power_limit,
-            )
-            min_power_limit = float(
-                user_input.get(
-                    "min_power_inverter_limit",
-                    self._config.get(
-                        "min_power_inverter_limit",
-                        DEFAULT_MIN_POWER_INVERTER_LIMIT,
-                    ),
-                )
-            )
-            current_min_power = float(
-                self._options.get(
-                    "min_power_inverter",
-                    self._config.get("min_power_inverter", DEFAULT_MIN_POWER_INVERTER),
-                )
-            )
-            self._options["min_power_inverter"] = min(
-                current_min_power,
-                min_power_limit,
-            )
             self._options["input_power_entity_tower1"] = (
                 user_input.get("input_power_entity_tower1") or ""
             )
@@ -634,32 +705,32 @@ class BK215HybridControllerOptionsFlow(config_entries.OptionsFlowWithReload):
             return await self.async_step_inverter1()
 
         schema = self.add_suggested_values_to_schema(
-            vol.Schema(
+            probatio.Schema(
                 {
-                    vol.Required(
+                    probatio.Required(
                         "avg_battery_soc",
                         default=self._config["avg_battery_soc"],
                     ): _entity("sensor"),
-                    vol.Required(
+                    probatio.Required(
                         "discharge_limit_a",
                         default=self._config["discharge_limit_a"],
                     ): _entity("number"),
-                    vol.Required(
+                    probatio.Required(
                         "discharge_limit_b",
                         default=self._config["discharge_limit_b"],
                     ): _entity("sensor"),
-                    vol.Optional("input_power_entity_tower1"): _entity("sensor"),
-                    vol.Required(
+                    probatio.Optional("input_power_entity_tower1"): _entity("sensor"),
+                    probatio.Required(
                         "ev3600_tower1",
                         default="yes"
                         if self._config.get("ev3600_tower1_enabled")
                         else "no",
                     ): EV3600_SELECTOR,
-                    vol.Required(
+                    probatio.Required(
                         "power_sensor_entity",
                         default=self._config["power_sensor_entity"],
                     ): _entity("sensor"),
-                    vol.Optional(
+                    probatio.Optional(
                         "interval_seconds",
                         default=int(
                             self._config.get(
@@ -671,7 +742,7 @@ class BK215HybridControllerOptionsFlow(config_entries.OptionsFlowWithReload):
                             min=1, max=30, step=1, unit_of_measurement="s"
                         )
                     ),
-                    vol.Optional(
+                    probatio.Optional(
                         "buffer_soc",
                         default=float(
                             self._config.get("buffer_soc", DEFAULT_BUFFER_SOC)
@@ -681,7 +752,7 @@ class BK215HybridControllerOptionsFlow(config_entries.OptionsFlowWithReload):
                             min=0, max=10, step=1, unit_of_measurement="%"
                         )
                     ),
-                    vol.Optional(
+                    probatio.Optional(
                         "max_power_inverter_limit",
                         default=float(
                             self._config.get(
@@ -697,7 +768,7 @@ class BK215HybridControllerOptionsFlow(config_entries.OptionsFlowWithReload):
                             unit_of_measurement="W",
                         )
                     ),
-                    vol.Optional(
+                    probatio.Optional(
                         "min_power_inverter_limit",
                         default=float(
                             self._config.get(
@@ -713,7 +784,7 @@ class BK215HybridControllerOptionsFlow(config_entries.OptionsFlowWithReload):
                             unit_of_measurement="W",
                         )
                     ),
-                    vol.Optional(
+                    probatio.Optional(
                         "hold_time",
                         default=int(self._config.get("hold_time", DEFAULT_HOLD_TIME)),
                     ): NumberSelector(
@@ -721,7 +792,7 @@ class BK215HybridControllerOptionsFlow(config_entries.OptionsFlowWithReload):
                             min=5, max=60, step=1, unit_of_measurement="s"
                         )
                     ),
-                    vol.Optional(
+                    probatio.Optional(
                         "bypass_hysteresis",
                         default=float(
                             self._config.get(
@@ -753,10 +824,10 @@ class BK215HybridControllerOptionsFlow(config_entries.OptionsFlowWithReload):
             return await self.async_step_inverter1()
 
         schema = self.add_suggested_values_to_schema(
-            vol.Schema(
+            probatio.Schema(
                 {
-                    vol.Required("ev3600_charge_mode_tower1"): _entity("switch"),
-                    vol.Required("ev3600_charge_power_tower1"): _entity("sensor"),
+                    probatio.Required("ev3600_charge_mode_tower1"): _entity("switch"),
+                    probatio.Required("ev3600_charge_power_tower1"): _entity("sensor"),
                 }
             ),
             {
@@ -786,17 +857,17 @@ class BK215HybridControllerOptionsFlow(config_entries.OptionsFlowWithReload):
 
         inverter1 = InverterConfig.from_dict(self._config["inverter1"]).as_dict()
         schema = self.add_suggested_values_to_schema(
-            vol.Schema(
+            probatio.Schema(
                 {
-                    vol.Required("inverter_type"): INVERTER_TYPE_SELECTOR,
-                    vol.Required("control_entity"): _entity("number"),
-                    vol.Required("rated_power"): NumberSelector(
+                    probatio.Required("inverter_type"): INVERTER_TYPE_SELECTOR,
+                    probatio.Required("control_entity"): _entity("number"),
+                    probatio.Required("rated_power"): NumberSelector(
                         NumberSelectorConfig(
                             min=300, max=2500, step=100, unit_of_measurement="W"
                         )
                     ),
-                    vol.Required("switch_entity"): _entity("switch"),
-                    vol.Optional("power_sensor_entity"): _entity("sensor"),
+                    probatio.Required("switch_entity"): _entity("switch"),
+                    probatio.Optional("power_sensor_entity"): _entity("sensor"),
                 }
             ),
             {key: value for key, value in inverter1.items() if value is not None},
@@ -819,17 +890,17 @@ class BK215HybridControllerOptionsFlow(config_entries.OptionsFlowWithReload):
             self._config.get("inverter2", {})
         ).as_dict()
         schema = self.add_suggested_values_to_schema(
-            vol.Schema(
+            probatio.Schema(
                 {
-                    vol.Optional("inverter_type"): INVERTER_TYPE_SELECTOR,
-                    vol.Optional("control_entity"): _entity("number"),
-                    vol.Optional("rated_power"): NumberSelector(
+                    probatio.Optional("inverter_type"): INVERTER_TYPE_SELECTOR,
+                    probatio.Optional("control_entity"): _entity("number"),
+                    probatio.Optional("rated_power"): NumberSelector(
                         NumberSelectorConfig(
                             min=0, max=2500, step=100, unit_of_measurement="W"
                         )
                     ),
-                    vol.Optional("switch_entity"): _entity("switch"),
-                    vol.Optional("power_sensor_entity"): _entity("sensor"),
+                    probatio.Optional("switch_entity"): _entity("switch"),
+                    probatio.Optional("power_sensor_entity"): _entity("sensor"),
                 }
             ),
             {key: value for key, value in inverter2.items() if value is not None},
@@ -839,15 +910,56 @@ class BK215HybridControllerOptionsFlow(config_entries.OptionsFlowWithReload):
     async def async_step_tower2(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Manage second tower options."""
+        """Select the storage type for tower 2 options."""
+        if user_input is not None:
+            storage_type = user_input["tower2_storage_type"]
+            self._options["tower2_storage_type"] = storage_type
+            if storage_type == "none":
+                self._options.update(
+                    {
+                        "tower2_enabled": False,
+                        "avg_battery_soc_2": "",
+                        "discharge_limit_a_2": "",
+                        "discharge_limit_b_2": "",
+                        "input_power_entity_tower2": "",
+                        "ev3600_tower2_enabled": False,
+                        "ev3600_charge_mode_tower2": "",
+                        "ev3600_charge_power_tower2": "",
+                        "inverter3": InverterConfig.from_dict({}).as_dict(),
+                        "inverter4": InverterConfig.from_dict({}).as_dict(),
+                    }
+                )
+                self._clear_xt500_options()
+                return await self.async_step_pid()
+            if storage_type == "xt500":
+                return await self.async_step_tower2_xt500()
+            return await self.async_step_tower2_bk215()
+
+        schema = probatio.Schema(
+            {
+                probatio.Required(
+                    "tower2_storage_type",
+                    default=self._config.get(
+                        "tower2_storage_type",
+                        "bk215" if self._config.get("tower2_enabled") else "none",
+                    ),
+                ): TOWER2_STORAGE_TYPE_SELECTOR,
+            }
+        )
+        return self.async_show_form(step_id="tower2", data_schema=schema)
+
+    async def async_step_tower2_bk215(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Manage BK215 tower 2 options."""
         schema = self.add_suggested_values_to_schema(
-            vol.Schema(
+            probatio.Schema(
                 {
-                    vol.Optional("avg_battery_soc_2"): _entity("sensor"),
-                    vol.Optional("discharge_limit_a_2"): _entity("number"),
-                    vol.Optional("discharge_limit_b_2"): _entity("sensor"),
-                    vol.Optional("input_power_entity_tower2"): _entity("sensor"),
-                    vol.Required("ev3600_tower2", default="no"): EV3600_SELECTOR,
+                    probatio.Required("avg_battery_soc_2"): _entity("sensor"),
+                    probatio.Required("discharge_limit_a_2"): _entity("number"),
+                    probatio.Required("discharge_limit_b_2"): _entity("sensor"),
+                    probatio.Optional("input_power_entity_tower2"): _entity("sensor"),
+                    probatio.Required("ev3600_tower2", default="no"): EV3600_SELECTOR,
                 }
             ),
             {
@@ -871,46 +983,119 @@ class BK215HybridControllerOptionsFlow(config_entries.OptionsFlowWithReload):
         )
 
         if user_input is not None:
-            filled = [
-                k
-                for k in (
-                    "avg_battery_soc_2",
-                    "discharge_limit_a_2",
-                    "discharge_limit_b_2",
-                )
-                if user_input.get(k)
-            ]
-            if len(filled) == 0:
-                self._options["tower2_enabled"] = False
-                self._options["avg_battery_soc_2"] = ""
-                self._options["discharge_limit_a_2"] = ""
-                self._options["discharge_limit_b_2"] = ""
-                self._options["input_power_entity_tower2"] = ""
-                self._options["ev3600_tower2_enabled"] = False
-                self._options["ev3600_charge_mode_tower2"] = ""
-                self._options["ev3600_charge_power_tower2"] = ""
-                return await self.async_step_pid()
-            if len(filled) == 3:
-                self._options.update(user_input)
-                self._options["tower2_enabled"] = True
-                self._options["input_power_entity_tower2"] = (
-                    user_input.get("input_power_entity_tower2") or ""
-                )
-                self._options["ev3600_tower2_enabled"] = (
-                    self._options.pop("ev3600_tower2", "no") == "yes"
-                )
-                if self._options["ev3600_tower2_enabled"]:
-                    return await self.async_step_ev3600_tower2()
-                self._options["ev3600_charge_mode_tower2"] = ""
-                self._options["ev3600_charge_power_tower2"] = ""
-                return await self.async_step_inverter3()
-            return self.async_show_form(
-                step_id="tower2",
-                data_schema=schema,
-                errors={"base": "tower2_incomplete"},
+            self._options.update(user_input)
+            self._options["tower2_enabled"] = True
+            self._options["tower2_storage_type"] = "bk215"
+            self._clear_xt500_options()
+            self._options["input_power_entity_tower2"] = (
+                user_input.get("input_power_entity_tower2") or ""
             )
+            self._options["ev3600_tower2_enabled"] = (
+                self._options.pop("ev3600_tower2", "no") == "yes"
+            )
+            if self._options["ev3600_tower2_enabled"]:
+                return await self.async_step_ev3600_tower2()
+            self._options["ev3600_charge_mode_tower2"] = ""
+            self._options["ev3600_charge_power_tower2"] = ""
+            return await self.async_step_inverter3()
 
-        return self.async_show_form(step_id="tower2", data_schema=schema)
+        return self.async_show_form(step_id="tower2_bk215", data_schema=schema)
+
+    async def async_step_tower2_xt500(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Manage XT500 tower 2 options."""
+        if user_input is not None:
+            self._options.update(user_input)
+            self._options.update(
+                {
+                    "tower2_enabled": True,
+                    "tower2_storage_type": "xt500",
+                    "avg_battery_soc_2": user_input["xt500_soc_entity"],
+                    "discharge_limit_a_2": user_input["xt500_discharge_limit_entity"],
+                    "discharge_limit_b_2": user_input["xt500_discharge_limit_entity"],
+                    "input_power_entity_tower2": user_input[
+                        "xt500_pv_input_power_entity"
+                    ],
+                    "ev3600_tower2_enabled": False,
+                    "ev3600_charge_mode_tower2": "",
+                    "ev3600_charge_power_tower2": "",
+                    "inverter3": InverterConfig.from_dict({}).as_dict(),
+                    "inverter4": InverterConfig.from_dict({}).as_dict(),
+                }
+            )
+            return await self.async_step_pid()
+
+        schema = self.add_suggested_values_to_schema(
+            probatio.Schema(
+                {
+                    probatio.Required("xt500_soc_entity"): _entity("sensor"),
+                    probatio.Required("xt500_discharge_limit_entity"): _entity(
+                        "number"
+                    ),
+                    probatio.Required("xt500_pv_input_power_entity"): _entity("sensor"),
+                    probatio.Required("xt500_system_power_load_entity"): _entity(
+                        "sensor"
+                    ),
+                    probatio.Required("xt500_system_power_grid_entity"): _entity(
+                        "sensor"
+                    ),
+                    probatio.Required("xt500_grid_power_setpoint_entity"): _entity(
+                        "number"
+                    ),
+                    probatio.Required(
+                        "xt500_max_inverter_power_setpoint_entity"
+                    ): _entity("number"),
+                    probatio.Required(
+                        "xt500_rated_power",
+                        default=self._config.get(
+                            "xt500_rated_power", XT500_RATED_POWER
+                        ),
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=100, max=2400, step=100, unit_of_measurement="W"
+                        )
+                    ),
+                }
+            ),
+            {
+                key: value
+                for key, value in {
+                    "xt500_soc_entity": self._config.get("xt500_soc_entity"),
+                    "xt500_discharge_limit_entity": self._config.get(
+                        "xt500_discharge_limit_entity"
+                    ),
+                    "xt500_pv_input_power_entity": self._config.get(
+                        "xt500_pv_input_power_entity"
+                    ),
+                    "xt500_system_power_load_entity": self._config.get(
+                        "xt500_system_power_load_entity"
+                    ),
+                    "xt500_system_power_grid_entity": self._config.get(
+                        "xt500_system_power_grid_entity"
+                    ),
+                    "xt500_grid_power_setpoint_entity": self._config.get(
+                        "xt500_grid_power_setpoint_entity"
+                    ),
+                    "xt500_max_inverter_power_setpoint_entity": self._config.get(
+                        "xt500_max_inverter_power_setpoint_entity"
+                    ),
+                }.items()
+                if value
+            },
+        )
+        return self.async_show_form(step_id="tower2_xt500", data_schema=schema)
+
+    def _clear_xt500_options(self) -> None:
+        """Clear XT500-only fields when tower 2 uses BK215."""
+        self._options["xt500_active_latch"] = False
+        self._options["xt500_soc_entity"] = ""
+        self._options["xt500_discharge_limit_entity"] = ""
+        self._options["xt500_pv_input_power_entity"] = ""
+        self._options["xt500_system_power_load_entity"] = ""
+        self._options["xt500_system_power_grid_entity"] = ""
+        self._options["xt500_grid_power_setpoint_entity"] = ""
+        self._options["xt500_max_inverter_power_setpoint_entity"] = ""
 
     async def async_step_ev3600_tower2(
         self, user_input: dict[str, Any] | None = None
@@ -921,10 +1106,10 @@ class BK215HybridControllerOptionsFlow(config_entries.OptionsFlowWithReload):
             return await self.async_step_inverter3()
 
         schema = self.add_suggested_values_to_schema(
-            vol.Schema(
+            probatio.Schema(
                 {
-                    vol.Required("ev3600_charge_mode_tower2"): _entity("switch"),
-                    vol.Required("ev3600_charge_power_tower2"): _entity("sensor"),
+                    probatio.Required("ev3600_charge_mode_tower2"): _entity("switch"),
+                    probatio.Required("ev3600_charge_power_tower2"): _entity("sensor"),
                 }
             ),
             {
@@ -956,17 +1141,17 @@ class BK215HybridControllerOptionsFlow(config_entries.OptionsFlowWithReload):
             self._config.get("inverter3", {})
         ).as_dict()
         schema = self.add_suggested_values_to_schema(
-            vol.Schema(
+            probatio.Schema(
                 {
-                    vol.Required("inverter_type"): INVERTER_TYPE_SELECTOR,
-                    vol.Required("control_entity"): _entity("number"),
-                    vol.Required("rated_power"): NumberSelector(
+                    probatio.Required("inverter_type"): INVERTER_TYPE_SELECTOR,
+                    probatio.Required("control_entity"): _entity("number"),
+                    probatio.Required("rated_power"): NumberSelector(
                         NumberSelectorConfig(
                             min=300, max=2500, step=100, unit_of_measurement="W"
                         )
                     ),
-                    vol.Required("switch_entity"): _entity("switch"),
-                    vol.Optional("power_sensor_entity"): _entity("sensor"),
+                    probatio.Required("switch_entity"): _entity("switch"),
+                    probatio.Optional("power_sensor_entity"): _entity("sensor"),
                 }
             ),
             {key: value for key, value in inverter3.items() if value is not None},
@@ -989,17 +1174,17 @@ class BK215HybridControllerOptionsFlow(config_entries.OptionsFlowWithReload):
             self._config.get("inverter4", {})
         ).as_dict()
         schema = self.add_suggested_values_to_schema(
-            vol.Schema(
+            probatio.Schema(
                 {
-                    vol.Optional("inverter_type"): INVERTER_TYPE_SELECTOR,
-                    vol.Optional("control_entity"): _entity("number"),
-                    vol.Optional("rated_power"): NumberSelector(
+                    probatio.Optional("inverter_type"): INVERTER_TYPE_SELECTOR,
+                    probatio.Optional("control_entity"): _entity("number"),
+                    probatio.Optional("rated_power"): NumberSelector(
                         NumberSelectorConfig(
                             min=0, max=2500, step=100, unit_of_measurement="W"
                         )
                     ),
-                    vol.Optional("switch_entity"): _entity("switch"),
-                    vol.Optional("power_sensor_entity"): _entity("sensor"),
+                    probatio.Optional("switch_entity"): _entity("switch"),
+                    probatio.Optional("power_sensor_entity"): _entity("sensor"),
                 }
             ),
             {key: value for key, value in inverter4.items() if value is not None},
@@ -1018,16 +1203,34 @@ class BK215HybridControllerOptionsFlow(config_entries.OptionsFlowWithReload):
             self._options["input_power_entity_tower2"] = (
                 self._options.get("input_power_entity_tower2") or ""
             )
-            return self.async_create_entry(title="", data=self._options)
+            options = {**dict(self._entry.options), **self._options}
+            config = {**dict(self._entry.data), **options}
+            options["max_power_inverter"] = min(
+                float(config.get("max_power_inverter", DEFAULT_MAX_POWER_INVERTER)),
+                float(
+                    config.get(
+                        "max_power_inverter_limit", DEFAULT_MAX_POWER_INVERTER_LIMIT
+                    )
+                ),
+            )
+            options["min_power_inverter"] = min(
+                float(config.get("min_power_inverter", DEFAULT_MIN_POWER_INVERTER)),
+                float(
+                    config.get(
+                        "min_power_inverter_limit", DEFAULT_MIN_POWER_INVERTER_LIMIT
+                    )
+                ),
+            )
+            return self.async_create_entry(title="", data=options)
 
         tower2 = bool(self._config.get("tower2_enabled", False))
-        schema = vol.Schema(
+        schema = probatio.Schema(
             {
-                vol.Optional(
+                probatio.Optional(
                     "kp_min",
                     default=float(self._config.get("kp_min", DEFAULT_KP_MIN)),
                 ): NumberSelector(NumberSelectorConfig(min=0.01, max=2.0, step=0.01)),
-                vol.Optional(
+                probatio.Optional(
                     "kp_max",
                     default=float(
                         self._config.get(
@@ -1035,31 +1238,31 @@ class BK215HybridControllerOptionsFlow(config_entries.OptionsFlowWithReload):
                         )
                     ),
                 ): NumberSelector(NumberSelectorConfig(min=0.05, max=3.0, step=0.01)),
-                vol.Optional(
+                probatio.Optional(
                     "kp_error_scale",
                     default=float(
                         self._config.get("kp_error_scale", DEFAULT_KP_ERROR_SCALE)
                     ),
                 ): NumberSelector(NumberSelectorConfig(min=50, max=3000, step=10)),
-                vol.Optional(
+                probatio.Optional(
                     "ki",
                     default=float(
                         self._config.get("ki", DEFAULT_KI_2T if tower2 else DEFAULT_KI)
                     ),
                 ): NumberSelector(NumberSelectorConfig(min=0.001, max=1.0, step=0.001)),
-                vol.Optional(
+                probatio.Optional(
                     "kd",
                     default=float(
                         self._config.get("kd", DEFAULT_KD_2T if tower2 else DEFAULT_KD)
                     ),
                 ): NumberSelector(NumberSelectorConfig(min=0.0, max=2.0, step=0.01)),
-                vol.Optional(
+                probatio.Optional(
                     "kd_error_scale",
                     default=float(
                         self._config.get("kd_error_scale", DEFAULT_KD_ERROR_SCALE)
                     ),
                 ): NumberSelector(NumberSelectorConfig(min=0, max=3000, step=10)),
-                vol.Optional(
+                probatio.Optional(
                     "kd_dt_ref",
                     default=float(
                         self._config.get(
@@ -1068,7 +1271,7 @@ class BK215HybridControllerOptionsFlow(config_entries.OptionsFlowWithReload):
                         )
                     ),
                 ): NumberSelector(NumberSelectorConfig(min=0.1, max=10.0, step=0.1)),
-                vol.Optional(
+                probatio.Optional(
                     "kd_max",
                     default=float(self._config.get("kd_max", DEFAULT_KD_MAX)),
                 ): NumberSelector(NumberSelectorConfig(min=0.0, max=100.0, step=0.01)),
