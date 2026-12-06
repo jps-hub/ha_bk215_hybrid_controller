@@ -1,7 +1,5 @@
 """Sensor platform for the BK215 hybrid controller integration."""
 
-from __future__ import annotations
-
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -89,6 +87,39 @@ SENSOR_DESCRIPTIONS: tuple[BK215HybridControllerSensorEntityDescription, ...] = 
         value_fn=lambda controller: controller.state.system_state_tower2,
     ),
     BK215HybridControllerSensorEntityDescription(
+        key="system_state_xt500",
+        name=None,
+        translation_key="system_state_xt500",
+        device_class=SensorDeviceClass.ENUM,
+        options=[
+            "inactive",
+            "bypass",
+            "soc_low",
+            "failure",
+            "active",
+            "standby",
+            "charge",
+        ],
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda controller: controller.state.system_state_xt500,
+    ),
+    BK215HybridControllerSensorEntityDescription(
+        key="last_full_charge_tower1",
+        name=None,
+        translation_key="last_full_charge_tower1",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda controller: controller.config.last_full_charge_tower1,
+    ),
+    BK215HybridControllerSensorEntityDescription(
+        key="last_full_charge_tower2",
+        name=None,
+        translation_key="last_full_charge_tower2",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda controller: controller.config.last_full_charge_tower2,
+    ),
+    BK215HybridControllerSensorEntityDescription(
         key="deadband_state",
         name=None,
         translation_key="deadband_state",
@@ -166,6 +197,26 @@ async def async_setup_entry(
     entities: list[BK215HybridControllerSensor] = [
         BK215HybridControllerSensor(controller, entry, description)
         for description in SENSOR_DESCRIPTIONS
+        if (
+            (
+                description.key != "system_state_tower2"
+                or (
+                    controller.config.tower2_enabled
+                    and controller.config.tower2_storage_type != "xt500"
+                )
+            )
+            and (
+                description.key != "last_full_charge_tower2"
+                or controller.config.tower2_enabled
+            )
+            and (
+                description.key != "system_state_xt500"
+                or (
+                    controller.config.tower2_enabled
+                    and controller.config.tower2_storage_type == "xt500"
+                )
+            )
+        )
     ]
 
     # Output value sensors — one per configured inverter, unit depends on inverter type
@@ -176,6 +227,11 @@ async def async_setup_entry(
         (4, controller.config.inverter4, "inverter4_last_output"),
     ):
         if inv_config.exists:
+            key = f"inverter{inv_num}_output"
+            value_attr = attr
+            if inv_config.is_xt500:
+                key = "xt500_output"
+                value_attr = "xt500_last_output"
             unit = PERCENTAGE if inv_config.is_deye else UnitOfPower.WATT
             precision = 1 if inv_config.is_deye else 0
             entities.append(
@@ -183,14 +239,14 @@ async def async_setup_entry(
                     controller,
                     entry,
                     BK215HybridControllerSensorEntityDescription(
-                        key=f"inverter{inv_num}_output",
+                        key=key,
                         name=None,
-                        translation_key=f"inverter{inv_num}_output",
+                        translation_key=key,
                         native_unit_of_measurement=unit,
                         suggested_display_precision=precision,
                         entity_registry_enabled_default=False,
                         entity_category=EntityCategory.DIAGNOSTIC,
-                        value_fn=_output_value_fn(attr),
+                        value_fn=_output_value_fn(value_attr),
                     ),
                 )
             )
@@ -215,10 +271,6 @@ class BK215HybridControllerSensor(SensorEntity):
         self._controller = controller
         self._attr_unique_id = f"{entry.entry_id}_{description.key}"
         self._attr_translation_key = description.translation_key
-        if description.key == "system_state_tower2":
-            self._attr_entity_registry_enabled_default = (
-                controller.config.tower2_enabled
-            )
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry.entry_id)},
             name=entry.title,
